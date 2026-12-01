@@ -16,7 +16,7 @@ install(TARGETS moblix-maintenance DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
 configure_file(data/org.moblix.Maintenance1.service.in org.moblix.Maintenance1.service @ONLY)
 configure_file(data/moblix-maintenance.service.in moblix-maintenance.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.moblix.Maintenance1.service DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/moblix-maintenance.service DESTINATION lib/systemd/user)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/moblix-maintenance.service DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/systemd/user)
 install(FILES data/org.moblix.Maintenance1.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/interfaces)
 install(FILES data/moblix-maintenance.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/moblix-maintenance)
 

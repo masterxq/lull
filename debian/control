@@ -1,0 +1,16 @@
+Source: moblix-maintenance
+Section: misc
+Priority: optional
+Maintainer: masterxq <masterxq@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), cmake, qt6-base-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: moblix-maintenance
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: powerdevil
+Description: shared maintenance windows for background work while the system sleeps
+ Applications register with the longest gap they tolerate between two runs of
+ their background work; the service wakes the system once for all of them and
+ lets it sleep again when they are done (D-Bus service org.moblix.Maintenance1).
