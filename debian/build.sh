@@ -59,7 +59,8 @@ cp build.log /out/lull_${V}_build.log'
 cd "$OUT"
 deb=lull_${V}_$ARCH.deb
 [ -f "$deb" ] || fail "no $deb"
-dpkg-deb -c "$deb" | grep -q '/usr/libexec/lulld$' || fail "$deb: no lulld"
+dpkg-deb -c "$deb" > "$W/contents"
+grep -q '/usr/libexec/lulld$' "$W/contents" || fail "$deb: no lulld"
 sha256sum -- lull_"$V"* > SHA256SUMS."$V"
 cp SHA256SUMS."$V" SHA256SUMS
 echo "version=$V" > VERSION
