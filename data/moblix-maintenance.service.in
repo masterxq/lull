@@ -1,0 +1,14 @@
+[Unit]
+Description=Maintenance windows for background work while the system sleeps
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.moblix.Maintenance1
+ExecStart=@CMAKE_INSTALL_FULL_LIBEXECDIR@/moblix-maintenance
+Restart=on-failure
+Slice=background.slice
+
+[Install]
+WantedBy=graphical-session.target

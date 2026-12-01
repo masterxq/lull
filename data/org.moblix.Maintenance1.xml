@@ -1,0 +1,69 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  moblix-maintenance: shared maintenance windows for background work while the phone sleeps.
+
+  Service org.moblix.Maintenance1 on the session bus, D-Bus activatable.
+
+  Applications that need to do periodic background work (a keepalive, fetching new messages) do not schedule
+  wakeups of their own. They register here with the longest gap they tolerate between two runs. The service
+  wakes the system at times it chooses, one wakeup for all registered applications: a window. In a window every
+  application that would otherwise be overdue before the next window gets the signal Run on its registration
+  object, does its work and calls Done. The window ends when all have answered or the budget is used up; if the
+  window woke the system, it goes back to sleep right after.
+
+  Incoming data still wakes the system at once; that is not part of the windows. When the system is awake
+  anyway (woken by data or a call) and a window is near, the service runs the window early instead of waking
+  the system for it later.
+-->
+<node>
+  <interface name="org.moblix.Maintenance1.Manager">
+    <!--
+      Register:
+      @app_id: name of the application, for the log (e.g. its desktop file id)
+      @interval: longest acceptable time in seconds between two runs of this application; the service runs it
+                 at most this long after the previous run, possibly earlier. The service never makes windows more
+                 frequent than its minimum period (configuration), so a shorter interval behaves like that period.
+      @flags: bit 0 (1): the application needs the network in its run; the service waits a bounded time for a
+              network connection before it sends Run.
+      @handle: object of this registration (interface org.moblix.Maintenance1.Registration)
+
+      The registration lasts until Unregister or until the caller leaves the bus. The first run comes one
+      interval (rounded to a window) after the registration.
+    -->
+    <method name="Register">
+      <arg name="app_id" type="s" direction="in"/>
+      <arg name="interval" type="u" direction="in"/>
+      <arg name="flags" type="u" direction="in"/>
+      <arg name="handle" type="o" direction="out"/>
+    </method>
+    <!-- current time between two windows in seconds, 0 without registrations -->
+    <property name="Period" type="u" access="read"/>
+    <!-- start of the next window, seconds since the epoch, 0 if none is planned -->
+    <property name="NextWindow" type="t" access="read"/>
+  </interface>
+
+  <interface name="org.moblix.Maintenance1.Registration">
+    <!--
+      Run: sent only to the owner of the registration.
+      @window: number of the window, to be passed to Done
+      @budget: time in milliseconds the application has for its work; the window ends after it
+      @network: connections available at the start of the run: bit 0 (1) mobile data, bit 1 (2) Wi-Fi,
+                bit 2 (4) another connection; 0 for none
+    -->
+    <signal name="Run">
+      <arg name="window" type="u"/>
+      <arg name="budget" type="u"/>
+      <arg name="network" type="u"/>
+    </signal>
+    <!-- the work of the run is done (also when it failed); the system may go back to sleep -->
+    <method name="Done">
+      <arg name="window" type="u" direction="in"/>
+    </method>
+    <!-- change the interval of this registration (seconds) -->
+    <method name="SetInterval">
+      <arg name="interval" type="u" direction="in"/>
+    </method>
+    <method name="Unregister"/>
+  </interface>
+</node>
