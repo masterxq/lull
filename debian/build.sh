@@ -51,7 +51,7 @@ apt-get install -y -qq --no-install-recommends build-essential dpkg-dev fakeroot
 cd /b/lull-$V
 apt-get build-dep -y --arch-only --no-install-recommends ./ >> /tmp/apt.log 2>&1 || { tail -40 /tmp/apt.log; exit 1; }
 export DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=$(nproc)"
-dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || { tail -80 /b/build.log; exit 1; }
+dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || { cp /b/build.log /out/failed_build.log; tail -80 /b/build.log; exit 1; }
 cd /b
 cp lull_$V*.deb lull_$V.dsc lull_$V.tar.* lull_$V*.buildinfo /out/
 cp build.log /out/lull_${V}_build.log'
