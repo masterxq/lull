@@ -24,8 +24,10 @@
       @interval: longest acceptable time in seconds between two runs of this application; the service runs it
                  at most this long after the previous run, possibly earlier. The service never makes windows more
                  frequent than its minimum period (configuration), so a shorter interval behaves like that period.
-      @flags: bit 0 (1): the application needs the network in its run; the service waits a bounded time for a
-              network connection before it sends Run.
+      @flags: bit 0 (1): the application needs the network in its run; the service waits a bounded time for
+              NetworkManager to confirm that the internet is reachable before it sends Run. Such applications also
+              get Run right before the system sleeps when Wi-Fi disconnects for the sleep, to move connections they
+              keep to the connections that are left (usually mobile data); that run does not count for the interval.
       @handle: object of this registration (interface io.github.masterxq.Lull1.Registration)
 
       The registration lasts until Unregister or until the caller leaves the bus. The first run comes one
@@ -49,7 +51,8 @@
       @window: number of the window, to be passed to Done
       @budget: time in milliseconds the application has for its work; the window ends after it
       @network: connections available at the start of the run: bit 0 (1) mobile data, bit 1 (2) Wi-Fi,
-                bit 2 (4) another connection; 0 for none
+                bit 2 (4) another connection; 0 for none. For applications that need the network 0 also when
+                NetworkManager did not confirm full connectivity within the wait.
     -->
     <signal name="Run">
       <arg name="window" type="u"/>

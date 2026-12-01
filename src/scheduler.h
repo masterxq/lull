@@ -4,10 +4,15 @@
 #include <QDBusConnection>
 #include <QDBusContext>
 #include <QDBusObjectPath>
+#include <QDBusUnixFileDescriptor>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+
+#include "network.h"
+#include "wifi.h"
 
 class QDBusServiceWatcher;
 class Scheduler;
@@ -20,8 +25,13 @@ struct Config {
     // time the applications of one window have for their work (milliseconds); below the 30 s PowerDevil waits
     // after a wakeup that left the display off
     uint budgetMs = 20000;
-    // longest wait for a network connection before Run is sent to applications that need it (milliseconds)
+    // longest wait for a reachable network before Run is sent to applications that need it (milliseconds)
     uint networkWaitMs = 10000;
+    // time the applications that need the network have in the window before the system sleeps when Wi-Fi goes
+    // away (milliseconds); at most what logind lets a delay inhibitor hold up the suspend
+    uint switchBudgetMs = 4000;
+    // Wi-Fi that disconnects for the system sleep stays off until the display is on again
+    bool wifiOffWhileDark = true;
     // a window due within this share of the period runs early when the system is awake anyway
     double earlyShare = 0.25;
 
@@ -79,12 +89,11 @@ class Scheduler : public QObject, protected QDBusContext
 
 public:
     static constexpr uint FlagNetwork = 1;
-    static constexpr uint NetworkMobile = 1;
-    static constexpr uint NetworkWifi = 2;
-    static constexpr uint NetworkOther = 4;
 
     explicit Scheduler(const Config &config, QObject *parent = nullptr);
     bool start();
+    // before the service exits
+    void stop();
 
     uint period() const;
     qulonglong nextWindow() const;
@@ -100,23 +109,25 @@ public Q_SLOTS:
 private Q_SLOTS:
     void onOwnerGone(const QString &service);
     void onPrepareForSleep(bool sleeping);
-    void onNetworkStateChanged(uint state);
 
 private:
     friend class WakeupReceiver;
-    enum class Trigger { OwnWakeup, Timer, Early };
+    enum class Trigger { OwnWakeup, Timer, Early, Switch };
 
     void replan();
     void schedule();
     void armTimer();
     void clearCookie();
     void runWindow(Trigger trigger);
-    void startRuns();
-    void sendRun(Registration *registration);
+    void startRuns(uint network);
+    void sendRun(Registration *registration, uint network);
     void endWindow(const char *reason);
     void ownWakeup(int cookie);
-    uint networkState() const;
-    bool networkReady() const;
+    void takeSleepLock();
+    void releaseSleepLock();
+    void beforeSleep();
+    void afterWifiDown(bool down);
+    void checkDisplay();
 
     Config m_config;
     QDBusConnection m_session;
@@ -143,10 +154,26 @@ private:
     bool m_windowOwnWakeup = false;
     qint64 m_windowNominal = 0;
     qint64 m_windowStart = 0;
+    Trigger m_windowTrigger = Trigger::Timer;
+    uint m_windowBudgetMs = 0;
     QList<Registration *> m_toRun;
     QTimer m_budgetTimer;
-    QTimer m_networkTimer;
     bool m_waitingForNetwork = false;
+
+    NetworkMonitor m_network;
+    WifiRadio m_radio;
+
+    // logind delay inhibitor for sleep, held while awake
+    QDBusUnixFileDescriptor m_sleepLock;
+    quint64 m_lockRequest = 0;
+    // between PrepareForSleep(true) and the release of the inhibitor, and its start (monotonic ms)
+    bool m_preparingSleep = false;
+    qint64 m_prepareStart = 0;
+    QElapsedTimer m_clock;
+    // logind InhibitDelayMaxUSec (milliseconds)
+    qint64 m_inhibitDelayMaxMs = 5000;
+    // while the radio is blocked and the system is awake: wait for the display to come on
+    QTimer m_displayTimer;
 
     // resume seen, waiting whether it was our own wakeup before an early window
     QTimer m_resumeTimer;

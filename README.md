@@ -29,8 +29,8 @@ The source of the drawing is [docs/architecture.html](docs/architecture.html).
 
 ## Status
 
-Implemented: the shared windows (session service `lulld`). The other parts of the target architecture are not
-implemented yet.
+Implemented: the shared windows and the handling of Wi-Fi around system sleep (session service `lulld`). The
+other parts of the target architecture are not implemented yet.
 
 ## Outlook
 
@@ -74,7 +74,10 @@ bus.connect("io.github.masterxq.Lull1", handle, "io.github.masterxq.Lull1.Regist
 // onRun(): do the work within the budget, then call Done(window) on the handle
 ```
 
-`tests/probe.cpp` (`lull-probe`) is a complete client used for testing.
+How an application should behave around sleep and windows: [docs/apps.md](docs/apps.md).
+
+`tests/probe.cpp` (`lull-probe`) is a complete client used for testing. `tests/net-test.sh <build directory>` runs
+lulld against fake logind, NetworkManager, PowerDevil and kernel interfaces on private buses.
 
 ## Scheduling
 
@@ -84,15 +87,39 @@ bus.connect("io.github.masterxq.Lull1", handle, "io.github.masterxq.Lull1.Regist
 - Windows lie on a grid with the period as spacing. A window runs every registration that would be overdue at the
   next window; registrations with a longer interval skip windows. No application waits longer than its interval
   (rounded to the start of a window), and there is one wakeup per period however many applications register.
-- Applications that need the network get `Run` once NetworkManager reports a connection (state connected-site or
-  better), after at most `network-wait` seconds. `network` in `Run` says which kinds of connection are active.
-  With mobile data kept connected while the phone sleeps the network is there at once; a connection that is
-  re-established after the resume (Wi-Fi without wake-on-WLAN) is waited for.
+- Applications that need the network get `Run` only once the internet is reachable: lulld triggers one
+  connectivity check of NetworkManager per window (`CheckConnectivity`) and sends `Run` as soon as NetworkManager
+  reports full connectivity, from that check or from a later one (NetworkManager checks again when a connection
+  comes up). Without full connectivity after `network-wait` seconds `Run` comes with `network` 0. `network` says
+  which kinds of connection are active. NetworkManager reports full connectivity for every connection with a
+  default route when no check URI is configured (Debian: package `network-manager-config-connectivity-debian`).
+  Without NetworkManager `network` is always 0.
 - The budget of a window (`budget`, default 20 s, at most 25 s) stays below the time PowerDevil keeps the phone
   awake after a wakeup that left the display off (30 s).
 
 Configuration: `/usr/share/lull/lull.conf` (defaults), overridden key by key by
 `/etc/lull.conf` and `~/.config/lull.conf`.
+
+## Wi-Fi and system sleep
+
+lulld holds a delay inhibitor of logind for sleep while the system is awake. On `PrepareForSleep(true)` it looks
+at the active Wi-Fi connections: an interface without wake-on-WLAN triggers (nl80211) loses its connection in the
+sleep, NetworkManager disconnects it before the suspend or the kernel during it. With wake-on-WLAN the connection
+stays and lulld releases the inhibitor at once.
+
+- **Window before the sleep**: when such a Wi-Fi connection goes away and applications that need the network are
+  registered, lulld waits until NetworkManager has taken the Wi-Fi device down and runs a window for these
+  applications with the connections that are left (usually mobile data that stays connected in the sleep), after
+  a connectivity check as in every window. Its budget is `switch-budget`, at most the time logind waits for delay
+  inhibitors (`InhibitDelayMaxUSec`, 5 s by default) minus 0.5 s. Without a reachable network there is no `Run`.
+  This window does not count as a run of the interval. Then lulld releases the inhibitor.
+- **Wi-Fi off while dark**: lulld also soft-blocks the radio of such an interface (rfkill) before the sleep, so
+  that wakeups that leave the display off (windows, incoming data, calls before the display comes on) neither
+  reconnect nor scan; applications get mobile data there. The block goes away as soon as a display is on again
+  (state of the DRM connectors, checked every 0.5 s while awake), when lulld exits and, after a crash, when it
+  starts again. It needs write access to `/dev/rfkill` (systemd grants it to the user of the active seat) and a
+  connected DRM connector; `off-while-dark=false` in section `[wifi]` turns it off. A Wi-Fi connection that wake-on-WLAN
+  keeps in the sleep is not touched; if it is lost during the sleep, NetworkManager reconnects as usual.
 
 ## Power management backend
 
@@ -104,7 +131,9 @@ lulld uses PowerDevil (Plasma):
 - `org.kde.Solid.PowerManagement.wakeupHandled()` at the end of a window it woke the system for; PowerDevil then
   suspends unless the user woke the phone, a call woke it or a suspend inhibition is held. Without that method
   (unpatched PowerDevil) the phone sleeps again after PowerDevil's idle time.
-- logind `PrepareForSleep` to notice resumes for early windows, NetworkManager for the network state.
+- logind `PrepareForSleep` to notice resumes for early windows and to act before the suspend (delay inhibitor),
+  NetworkManager for the connections and the connectivity check (permission `network-control`, granted to active
+  sessions by default; without it lulld relies on the connectivity state NetworkManager keeps itself).
 
 ## Building
 
