@@ -59,6 +59,45 @@ void NetworkMonitor::start()
 {
     m_system.connect(NmService, NmPath, PropertiesInterface, u"PropertiesChanged"_s, this,
                      SLOT(onPropertiesChanged(QString, QVariantMap, QStringList)));
+    m_system.connect(NmService, NmPath, NmInterface, u"StateChanged"_s, this, SLOT(onStateChanged(uint)));
+    refreshWifi();
+}
+
+void NetworkMonitor::setFrozen(bool frozen)
+{
+    m_frozen = frozen;
+    if (!frozen) {
+        refreshWifi();
+    }
+}
+
+// An activated connection changes the state of NetworkManager, one that starts or ends changes ActiveConnections.
+void NetworkMonitor::onStateChanged(uint)
+{
+    if (!m_frozen) {
+        refreshWifi();
+    }
+}
+
+void NetworkMonitor::refreshWifi()
+{
+    m_wifi.clear();
+    const auto active = qdbus_cast<QList<QDBusObjectPath>>(
+        dbusProperty(m_system, NmService, NmPath, NmInterface, u"ActiveConnections"_s).value<QDBusArgument>());
+    for (const QDBusObjectPath &path : active) {
+        if (dbusProperty(m_system, NmService, path.path(), NmActiveInterface, u"Type"_s).toString() != u"802-11-wireless"_s
+            || dbusProperty(m_system, NmService, path.path(), NmActiveInterface, u"State"_s).toUInt() != NmActiveActivated) {
+            continue;
+        }
+        const auto devices = qdbus_cast<QList<QDBusObjectPath>>(
+            dbusProperty(m_system, NmService, path.path(), NmActiveInterface, u"Devices"_s).value<QDBusArgument>());
+        for (const QDBusObjectPath &device : devices) {
+            const QString interface = dbusProperty(m_system, NmService, device.path(), NmDeviceInterface, u"Interface"_s).toString();
+            if (!interface.isEmpty()) {
+                m_wifi.append({device.path(), interface});
+            }
+        }
+    }
 }
 
 bool NetworkMonitor::available() const
@@ -92,28 +131,6 @@ uint NetworkMonitor::kinds() const
     return kinds;
 }
 
-QList<NetworkMonitor::WifiLink> NetworkMonitor::activeWifi() const
-{
-    QList<WifiLink> links;
-    const auto active = qdbus_cast<QList<QDBusObjectPath>>(
-        dbusProperty(m_system, NmService, NmPath, NmInterface, u"ActiveConnections"_s).value<QDBusArgument>());
-    for (const QDBusObjectPath &path : active) {
-        if (dbusProperty(m_system, NmService, path.path(), NmActiveInterface, u"Type"_s).toString() != u"802-11-wireless"_s
-            || dbusProperty(m_system, NmService, path.path(), NmActiveInterface, u"State"_s).toUInt() != NmActiveActivated) {
-            continue;
-        }
-        const auto devices = qdbus_cast<QList<QDBusObjectPath>>(
-            dbusProperty(m_system, NmService, path.path(), NmActiveInterface, u"Devices"_s).value<QDBusArgument>());
-        for (const QDBusObjectPath &device : devices) {
-            const QString interface = dbusProperty(m_system, NmService, device.path(), NmDeviceInterface, u"Interface"_s).toString();
-            if (!interface.isEmpty()) {
-                links.append({device.path(), interface});
-            }
-        }
-    }
-    return links;
-}
-
 void NetworkMonitor::checkReachable(int timeoutMs, std::function<void(bool)> done)
 {
     cancelReachable();
@@ -133,7 +150,8 @@ void NetworkMonitor::checkReachable(int timeoutMs, std::function<void(bool)> don
     // default route. The answer may be "limited" while a connection is still coming up: then a later change of the
     // Connectivity property (NetworkManager checks again when a device activates) completes the request.
     auto msg = QDBusMessage::createMethodCall(NmService, NmPath, NmInterface, u"CheckConnectivity"_s);
-    auto *watcher = new QDBusPendingCallWatcher(m_system.asyncCall(msg, timeoutMs), this);
+    // the timer decides when the wait is over, not the call timeout
+    auto *watcher = new QDBusPendingCallWatcher(m_system.asyncCall(msg, timeoutMs + 5000), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, request](QDBusPendingCallWatcher *watcher) {
         watcher->deleteLater();
         if (request != m_reachableRequest || !m_reachableDone) {
@@ -141,7 +159,11 @@ void NetworkMonitor::checkReachable(int timeoutMs, std::function<void(bool)> don
         }
         const QDBusPendingReply<uint> reply = *watcher;
         if (reply.isError()) {
-            // not allowed to trigger a check (polkit): rely on the state NetworkManager keeps up to date itself
+            if (reply.error().type() == QDBusError::NoReply || reply.error().type() == QDBusError::Timeout) {
+                return;
+            }
+            // not allowed to trigger a check (polkit) or no such method: rely on the state NetworkManager keeps up
+            // to date itself
             if (!m_checkDenied) {
                 qCWarning(lcWindow) << "no connectivity check, NetworkManager:" << reply.error().message();
                 m_checkDenied = true;
@@ -179,7 +201,13 @@ void NetworkMonitor::finishReachable(bool full)
 
 void NetworkMonitor::onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &)
 {
-    if (interface != NmInterface || !m_reachableDone) {
+    if (interface != NmInterface) {
+        return;
+    }
+    if (!m_frozen && changed.contains(u"ActiveConnections"_s)) {
+        refreshWifi();
+    }
+    if (!m_reachableDone) {
         return;
     }
     const auto it = changed.constFind(u"Connectivity"_s);

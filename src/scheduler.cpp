@@ -687,6 +687,7 @@ void Scheduler::onPrepareForSleep(bool sleeping)
         m_displayTimer.stop();
         m_preparingSleep = true;
         m_prepareStart = m_clock.elapsed();
+        m_network.setFrozen(true);
         if (m_windowOpen) {
             // the user or PowerDevil suspends during the window: the applications are frozen anyway
             m_windowOwnWakeup = false;
@@ -700,6 +701,7 @@ void Scheduler::onPrepareForSleep(bool sleeping)
     }
     releaseSleepLock();
     takeSleepLock();
+    m_network.setFrozen(false);
     // resumed: the monotonic timer stood still; a window near enough runs now unless our own wakeup comes
     armTimer();
     m_resumeTimer.start();

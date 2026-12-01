@@ -35,7 +35,10 @@ public:
     bool available() const;
     // kinds of activated connections (Mobile, Wifi, Other)
     uint kinds() const;
-    QList<WifiLink> activeWifi() const;
+    // activated Wi-Fi links as of the last change NetworkManager reported while not frozen: NetworkManager starts
+    // to take Wi-Fi down as soon as it sees PrepareForSleep(true), before lulld can ask
+    QList<WifiLink> activeWifi() const { return m_wifi; }
+    void setFrozen(bool frozen);
 
     // Triggers one connectivity check and calls done(true) as soon as NetworkManager reports full connectivity
     // that the check or a later state change confirmed, done(false) after timeoutMs or without NetworkManager.
@@ -50,14 +53,18 @@ public:
 private Q_SLOTS:
     void onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
     void onDeviceStateChanged(uint newState, uint oldState, uint reason);
+    void onStateChanged(uint state);
 
 private:
     void finishReachable(bool full);
     void finishDown(bool down);
     bool anyActivated(const QStringList &devices) const;
     uint connectivity() const;
+    void refreshWifi();
 
     QDBusConnection m_system;
+    QList<WifiLink> m_wifi;
+    bool m_frozen = false;
 
     std::function<void(bool)> m_reachableDone;
     QTimer m_reachableTimer;

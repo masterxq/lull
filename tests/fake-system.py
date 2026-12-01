@@ -133,7 +133,8 @@ class NetworkManager(PropObject):
     def prepare(self, sleeping):
         self.sleeping = sleeping
         if sleeping and read("wowlan/wlan0") != "on":
-            GLib.timeout_add(30, lambda: self.wifi(False))
+            # NetworkManager takes Wi-Fi down before lulld can ask for its state
+            self.wifi(False)
         if not sleeping and not self.wifi_up:
             GLib.timeout_add(1000, self.reconnect)
 
