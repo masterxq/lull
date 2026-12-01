@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Test client: registers one or more applications with moblix-maintenance and answers every Run after a short
-// piece of work. Usage: maintenance-probe [-n] [-w <ms>] <interval>...  (-n: the applications need the network;
+// Test client: registers one or more applications with lulld and answers every Run after a short
+// piece of work. Usage: lull-probe [-n] [-w <ms>] <interval>...  (-n: the applications need the network;
 // -w: work time per run, default 300 ms). Prints one line per event with the wall clock time.
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -28,8 +28,8 @@ public:
         : QObject(parent), m_name(name), m_workMs(workMs)
     {
         auto bus = QDBusConnection::sessionBus();
-        auto msg = QDBusMessage::createMethodCall(u"org.moblix.Maintenance1"_s, u"/org/moblix/Maintenance1"_s,
-                                                  u"org.moblix.Maintenance1.Manager"_s, u"Register"_s);
+        auto msg = QDBusMessage::createMethodCall(u"io.github.masterxq.Lull1"_s, u"/io/github/masterxq/Lull1"_s,
+                                                  u"io.github.masterxq.Lull1.Windows"_s, u"Register"_s);
         msg << name << interval << flags;
         const QDBusReply<QDBusObjectPath> reply = bus.call(msg);
         if (!reply.isValid()) {
@@ -37,7 +37,7 @@ public:
             return;
         }
         m_path = reply.value().path();
-        bus.connect(u"org.moblix.Maintenance1"_s, m_path, u"org.moblix.Maintenance1.Registration"_s, u"Run"_s, this,
+        bus.connect(u"io.github.masterxq.Lull1"_s, m_path, u"io.github.masterxq.Lull1.Registration"_s, u"Run"_s, this,
                     SLOT(onRun(uint, uint, uint)));
         say(name + u" registered interval "_s + QString::number(interval) + u" at "_s + m_path);
     }
@@ -50,8 +50,8 @@ private Q_SLOTS:
             + QString::number(network) + (m_last ? u" gap "_s + QString::number((now - m_last) / 1000) + u" s"_s : QString()));
         m_last = now;
         QTimer::singleShot(m_workMs, this, [this, window] {
-            auto msg = QDBusMessage::createMethodCall(u"org.moblix.Maintenance1"_s, m_path,
-                                                      u"org.moblix.Maintenance1.Registration"_s, u"Done"_s);
+            auto msg = QDBusMessage::createMethodCall(u"io.github.masterxq.Lull1"_s, m_path,
+                                                      u"io.github.masterxq.Lull1.Registration"_s, u"Done"_s);
             msg << window;
             QDBusConnection::sessionBus().call(msg, QDBus::NoBlock);
         });

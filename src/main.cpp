@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// moblix-maintenance: shared maintenance windows for background work while the system sleeps
+// lulld: shared maintenance windows for background work while the system sleeps
 #include "scheduler.h"
 
 #include <QCoreApplication>
@@ -7,7 +7,7 @@
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("moblix-maintenance"));
+    app.setApplicationName(QStringLiteral("lulld"));
     Scheduler scheduler(Config::load());
     if (!scheduler.start()) {
         return 1;

@@ -1,9 +1,9 @@
 <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <!--
-  moblix-maintenance: shared maintenance windows for background work while the phone sleeps.
+  lull: shared maintenance windows for background work while the phone sleeps.
 
-  Service org.moblix.Maintenance1 on the session bus, D-Bus activatable.
+  Service io.github.masterxq.Lull1 on the session bus, D-Bus activatable.
 
   Applications that need to do periodic background work (a keepalive, fetching new messages) do not schedule
   wakeups of their own. They register here with the longest gap they tolerate between two runs. The service
@@ -17,7 +17,7 @@
   the system for it later.
 -->
 <node>
-  <interface name="org.moblix.Maintenance1.Manager">
+  <interface name="io.github.masterxq.Lull1.Windows">
     <!--
       Register:
       @app_id: name of the application, for the log (e.g. its desktop file id)
@@ -26,7 +26,7 @@
                  frequent than its minimum period (configuration), so a shorter interval behaves like that period.
       @flags: bit 0 (1): the application needs the network in its run; the service waits a bounded time for a
               network connection before it sends Run.
-      @handle: object of this registration (interface org.moblix.Maintenance1.Registration)
+      @handle: object of this registration (interface io.github.masterxq.Lull1.Registration)
 
       The registration lasts until Unregister or until the caller leaves the bus. The first run comes one
       interval (rounded to a window) after the registration.
@@ -43,7 +43,7 @@
     <property name="NextWindow" type="t" access="read"/>
   </interface>
 
-  <interface name="org.moblix.Maintenance1.Registration">
+  <interface name="io.github.masterxq.Lull1.Registration">
     <!--
       Run: sent only to the owner of the registration.
       @window: number of the window, to be passed to Done

@@ -1,4 +1,0 @@
-[D-BUS Service]
-Name=org.moblix.Maintenance1
-Exec=@CMAKE_INSTALL_FULL_LIBEXECDIR@/moblix-maintenance
-SystemdService=moblix-maintenance.service

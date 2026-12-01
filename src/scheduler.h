@@ -28,11 +28,11 @@ struct Config {
     static Config load();
 };
 
-// One registration (org.moblix.Maintenance1.Registration)
+// One registration (io.github.masterxq.Lull1.Registration)
 class Registration : public QObject, protected QDBusContext
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.moblix.Maintenance1.Registration")
+    Q_CLASSINFO("D-Bus Interface", "io.github.masterxq.Lull1.Registration")
 
 public:
     Registration(Scheduler *scheduler, uint id, const QString &owner, const QString &appId, uint interval, uint flags);
@@ -69,11 +69,11 @@ private:
     uint m_flags;
 };
 
-// org.moblix.Maintenance1.Manager and the window logic
+// io.github.masterxq.Lull1.Windows and the window logic
 class Scheduler : public QObject, protected QDBusContext
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.moblix.Maintenance1.Manager")
+    Q_CLASSINFO("D-Bus Interface", "io.github.masterxq.Lull1.Windows")
     Q_PROPERTY(uint Period READ period)
     Q_PROPERTY(qulonglong NextWindow READ nextWindow)
 

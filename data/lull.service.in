@@ -1,12 +1,12 @@
 [Unit]
-Description=Maintenance windows for background work while the system sleeps
+Description=lull: shared windows for background work while the system sleeps
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
 Type=dbus
-BusName=org.moblix.Maintenance1
-ExecStart=@CMAKE_INSTALL_FULL_LIBEXECDIR@/moblix-maintenance
+BusName=io.github.masterxq.Lull1
+ExecStart=@CMAKE_INSTALL_FULL_LIBEXECDIR@/lulld
 Restart=on-failure
 Slice=background.slice
 

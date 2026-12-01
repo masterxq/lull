@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=io.github.masterxq.Lull1
+Exec=@CMAKE_INSTALL_FULL_LIBEXECDIR@/lulld
+SystemdService=lull.service

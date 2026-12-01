@@ -17,14 +17,14 @@
 
 using namespace Qt::StringLiterals;
 
-Q_LOGGING_CATEGORY(lcWindow, "moblix.maintenance", QtInfoMsg)
+Q_LOGGING_CATEGORY(lcWindow, "lull.windows", QtInfoMsg)
 
 namespace
 {
-const auto Service = u"org.moblix.Maintenance1"_s;
-const auto ManagerPath = u"/org/moblix/Maintenance1"_s;
-const auto WakeupPath = u"/org/moblix/Maintenance1/wakeup"_s;
-const auto RegistrationInterface = u"org.moblix.Maintenance1.Registration"_s;
+const auto Service = u"io.github.masterxq.Lull1"_s;
+const auto ManagerPath = u"/io/github/masterxq/Lull1"_s;
+const auto WakeupPath = u"/io/github/masterxq/Lull1/wakeup"_s;
+const auto RegistrationInterface = u"io.github.masterxq.Lull1.Registration"_s;
 
 const auto PowerDevilService = u"org.kde.Solid.PowerManagement"_s;
 const auto PowerDevilPath = u"/org/kde/Solid/PowerManagement"_s;
@@ -73,9 +73,9 @@ QVariant dbusProperty(const QDBusConnection &bus, const QString &service, const 
 Config Config::load()
 {
     Config config;
-    QStringList files{u"/usr/share/moblix-maintenance/moblix-maintenance.conf"_s, u"/etc/moblix-maintenance.conf"_s,
-                      QDir::homePath() + u"/.config/moblix-maintenance.conf"_s};
-    const QString extra = qEnvironmentVariable("MOBLIX_MAINTENANCE_CONF");
+    QStringList files{u"/usr/share/lull/lull.conf"_s, u"/etc/lull.conf"_s,
+                      QDir::homePath() + u"/.config/lull.conf"_s};
+    const QString extra = qEnvironmentVariable("LULL_CONF");
     if (!extra.isEmpty()) {
         files << extra;
     }

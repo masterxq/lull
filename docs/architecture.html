@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>lull – architecture</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; color: #1f2937; }
+  h1 { font-size: 20px; margin: 0 0 4px 0; }
+  p.sub { margin: 0 0 16px 0; color: #4b5563; font-size: 13px; max-width: 1180px; }
+  .wrap { overflow-x: auto; }
+  svg text { font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; }
+  .band { font-size: 12px; font-weight: bold; fill: #6b7280; letter-spacing: .04em; }
+  .t { font-size: 13px; font-weight: bold; fill: #111827; }
+  .s { font-size: 11px; fill: #374151; }
+  .a { font-size: 11px; fill: #1f2937; }
+  .core { fill: #dbeafe; stroke: #2563eb; stroke-width: 1.6; }
+  .std { fill: #f3f4f6; stroke: #9ca3af; stroke-width: 1.2; }
+  .off { fill: #ffffff; stroke: #9ca3af; stroke-width: 1.2; stroke-dasharray: 4 3; }
+  .sub { fill: #ffffff; stroke: #93c5fd; stroke-width: 1; }
+  .ln { stroke: #374151; stroke-width: 1.4; fill: none; marker-end: url(#ar); }
+  .ln2 { stroke: #374151; stroke-width: 1.4; fill: none; marker-end: url(#ar); marker-start: url(#as); }
+  .sep { stroke: #e5e7eb; stroke-width: 1; }
+</style>
+</head>
+<body>
+<h1>lull: keeping apps quiet in the background and while the phone sleeps</h1>
+<p class="sub">One component holds the policy for apps nobody is looking at. Hidden apps are frozen unless they are allowed
+to run in the background. Before the phone sleeps, connections that may not wake it are closed; allowed connections
+become wake filters in the Wi-Fi chip or stay open through the modem. Dark wake-ups (timer, incoming data) run only
+allowed apps; a wake-up by the user or a call thaws everything.</p>
+<div class="wrap">
+<svg width="1180" height="952" viewBox="0 0 1180 952" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#374151"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#374151"/></marker>
+  </defs>
+
+  <!-- bands -->
+  <text class="band" x="10" y="88">APPS</text>
+  <line class="sep" x1="10" y1="145" x2="1170" y2="145"/>
+  <text class="band" x="10" y="220">SESSION</text>
+  <line class="sep" x1="10" y1="310" x2="1170" y2="310"/>
+  <text class="band" x="10" y="385">SYSTEM</text>
+  <line class="sep" x1="10" y1="500" x2="1170" y2="500"/>
+  <text class="band" x="10" y="560">KERNEL</text>
+  <line class="sep" x1="10" y1="610" x2="1170" y2="610"/>
+  <text class="band" x="10" y="665">HARDWARE</text>
+  <line class="sep" x1="10" y1="712" x2="1170" y2="712"/>
+  <text class="band" x="10" y="758">APP</text>
+  <text class="band" x="10" y="773">HIDDEN</text>
+  <text class="band" x="10" y="810">GOING TO</text>
+  <text class="band" x="10" y="825">SLEEP</text>
+  <text class="band" x="10" y="862">DARK</text>
+  <text class="band" x="10" y="877">WAKE-UP</text>
+  <text class="band" x="10" y="914">FULL</text>
+  <text class="band" x="10" y="929">WAKE-UP</text>
+
+  <!-- apps -->
+  <rect class="std" x="170" y="55" width="125" height="55" rx="6"/><text class="t" x="232" y="80" text-anchor="middle">Messenger</text><text class="s" x="232" y="97" text-anchor="middle">allowed</text>
+  <rect class="std" x="315" y="55" width="125" height="55" rx="6"/><text class="t" x="377" y="80" text-anchor="middle">Mail client</text><text class="s" x="377" y="97" text-anchor="middle">allowed</text>
+  <rect class="std" x="460" y="55" width="125" height="55" rx="6"/><text class="t" x="522" y="80" text-anchor="middle">Push distributor</text><text class="s" x="522" y="97" text-anchor="middle">one link, many apps</text>
+  <rect class="off" x="605" y="55" width="125" height="55" rx="6"/><text class="t" x="667" y="80" text-anchor="middle">Other apps</text><text class="s" x="667" y="97" text-anchor="middle">not allowed</text>
+
+  <path class="ln2" d="M232,112 V158"/><path class="ln2" d="M377,112 V158"/><path class="ln2" d="M522,112 V158"/>
+  <text class="a" x="532" y="139">register · run window · done</text>
+
+  <!-- standby manager, session part -->
+  <rect class="core" x="170" y="160" width="560" height="135" rx="8"/>
+  <text class="t" x="185" y="182">lull – session part</text>
+  <rect class="sub" x="185" y="194" width="128" height="88" rx="5"/>
+  <text class="t" x="195" y="214">Allow list</text>
+  <text class="s" x="195" y="232">apps that may run</text><text class="s" x="195" y="247">in the background</text><text class="s" x="195" y="262">or wake the phone;</text><text class="s" x="195" y="277">background portal</text>
+  <rect class="sub" x="321" y="194" width="128" height="88" rx="5"/>
+  <text class="t" x="331" y="214">Windows</text>
+  <text class="s" x="331" y="232">one shared wake-up</text><text class="s" x="331" y="247">per period for</text><text class="s" x="331" y="262">background work</text>
+  <rect class="sub" x="457" y="194" width="128" height="88" rx="5"/>
+  <text class="t" x="467" y="214">App freezing</text>
+  <text class="s" x="467" y="232">hidden apps and</text><text class="s" x="467" y="247">dark wake-ups: only</text><text class="s" x="467" y="262">allowed apps</text><text class="s" x="467" y="277">get CPU</text>
+  <rect class="sub" x="593" y="194" width="128" height="88" rx="5"/>
+  <text class="t" x="603" y="214">Wake budget</text>
+  <text class="s" x="603" y="232">apps that wake the</text><text class="s" x="603" y="247">phone too often</text><text class="s" x="603" y="262">lose the right</text>
+
+  <!-- service manager -->
+  <rect class="std" x="790" y="160" width="370" height="60" rx="8"/>
+  <text class="t" x="805" y="182">Service manager (systemd)</text>
+  <text class="s" x="805" y="202">each app in its own group, can be frozen</text>
+  <rect class="std" x="790" y="235" width="370" height="60" rx="8"/>
+  <text class="t" x="805" y="257">Compositor</text>
+  <text class="s" x="805" y="277">knows which app is visible</text>
+  <path class="ln" d="M732,190 H788"/><text class="a" x="760" y="183" text-anchor="middle">freeze</text><text class="a" x="760" y="207" text-anchor="middle">thaw</text>
+  <path class="ln" d="M788,265 H732"/><text class="a" x="760" y="258" text-anchor="middle">visible</text>
+  <path class="ln" d="M975,158 V82 H732"/><text class="a" x="985" y="125">freezes</text><text class="a" x="985" y="140">hidden apps</text>
+
+  <!-- session <-> system -->
+  <path class="ln2" d="M305,297 V328"/><text class="a" x="311" y="317">wake-ups · wake type</text>
+  <path class="ln" d="M595,297 V328"/><text class="a" x="601" y="317">policy</text>
+
+  <!-- power manager -->
+  <rect class="std" x="170" y="330" width="270" height="120" rx="8"/>
+  <text class="t" x="185" y="352">Power manager</text>
+  <text class="s" x="185" y="372">suspends and resumes</text>
+  <text class="s" x="185" y="387">the system; knows why</text>
+  <text class="s" x="185" y="402">it woke up</text>
+
+  <!-- standby manager, system part -->
+  <rect class="core" x="460" y="330" width="270" height="120" rx="8"/>
+  <text class="t" x="475" y="352">lull – system part</text>
+  <text class="s" x="475" y="372">closes connections that may</text>
+  <text class="s" x="475" y="387">not wake the phone; hands</text>
+  <text class="s" x="475" y="402">allowed connections on as</text>
+  <text class="s" x="475" y="417">wake filters and keep-alives</text>
+
+  <!-- network manager / modem manager -->
+  <rect class="std" x="790" y="330" width="175" height="120" rx="8"/>
+  <text class="t" x="803" y="352">Network manager</text>
+  <text class="s" x="803" y="372">keeps connections</text>
+  <text class="s" x="803" y="387">during sleep; sets</text>
+  <text class="s" x="803" y="402">Wi-Fi wake filters</text>
+  <rect class="std" x="985" y="330" width="175" height="120" rx="8"/>
+  <text class="t" x="998" y="352">Modem manager</text>
+  <text class="s" x="998" y="372">keeps data up during</text>
+  <text class="s" x="998" y="387">sleep; sets up keep-</text>
+  <text class="s" x="998" y="402">alive in the modem</text>
+
+  <path class="ln" d="M732,372 H788"/><text class="a" x="760" y="365" text-anchor="middle">filters</text>
+  <path class="ln" d="M732,430 H770 V478 H1130 V452"/><text class="a" x="963" y="472" text-anchor="middle">keep-alives</text>
+
+  <!-- system -> kernel -->
+  <path class="ln" d="M250,452 V518"/><text class="a" x="256" y="490">suspend</text>
+  <path class="ln" d="M360,518 V452"/><text class="a" x="366" y="490">wake source</text>
+  <path class="ln" d="M595,452 V518"/><text class="a" x="601" y="490">close connections</text>
+  <path class="ln" d="M877,452 V518"/>
+  <path class="ln" d="M1050,452 V518"/>
+
+  <!-- kernel -->
+  <rect class="std" x="170" y="520" width="270" height="72" rx="8"/>
+  <text class="t" x="185" y="542">System suspend</text>
+  <text class="s" x="185" y="560">sleep with a wake alarm</text>
+  <rect class="std" x="460" y="520" width="270" height="72" rx="8"/>
+  <text class="t" x="475" y="542">Network stack</text>
+  <text class="s" x="475" y="560">sockets of all apps</text>
+  <rect class="std" x="790" y="520" width="175" height="72" rx="8"/>
+  <text class="t" x="803" y="542">Wi-Fi driver</text>
+  <text class="s" x="803" y="560">wake-on-WLAN</text>
+  <rect class="std" x="985" y="520" width="175" height="72" rx="8"/>
+  <text class="t" x="998" y="542">Modem driver</text>
+  <text class="s" x="998" y="560">data and call</text>
+  <text class="s" x="998" y="575">wake-ups</text>
+
+  <!-- kernel -> hardware -->
+  <path class="ln2" d="M235,594 V628"/>
+  <path class="ln2" d="M370,594 V628"/>
+  <path class="ln2" d="M877,594 V628"/>
+  <path class="ln2" d="M1072,594 V628"/>
+
+  <!-- hardware -->
+  <rect class="std" x="170" y="630" width="130" height="62" rx="8"/>
+  <text class="t" x="182" y="652">Power</text><text class="t" x="182" y="668">controller</text>
+  <rect class="std" x="315" y="630" width="125" height="62" rx="8"/>
+  <text class="t" x="327" y="652">RTC</text>
+  <rect class="std" x="790" y="630" width="175" height="62" rx="8"/>
+  <text class="t" x="803" y="652">Wi-Fi chip</text>
+  <text class="s" x="803" y="670">filters traffic in sleep</text>
+  <rect class="std" x="985" y="630" width="175" height="62" rx="8"/>
+  <text class="t" x="998" y="652">Cellular modem</text>
+  <text class="s" x="998" y="670">keeps NAT mappings</text>
+  <text class="s" x="998" y="684">alive</text>
+
+  <!-- app hidden -->
+  <rect x="170" y="745" width="240" height="34" fill="#e5e7eb" rx="4"/><text class="s" x="290" y="766" text-anchor="middle">app moves to the background</text>
+  <rect x="410" y="745" width="250" height="34" fill="#bfdbfe" rx="4"/><text class="s" x="535" y="766" text-anchor="middle">allowed (audio, navigation): runs on</text>
+  <rect x="660" y="745" width="300" height="34" fill="#fed7aa" rx="4"/><text class="s" x="810" y="766" text-anchor="middle">otherwise frozen</text>
+  <rect x="960" y="745" width="200" height="34" fill="#e5e7eb" rx="4"/><text class="s" x="1060" y="766" text-anchor="middle">thawed when shown</text>
+  <!-- going to sleep -->
+  <rect x="170" y="797" width="240" height="34" fill="#fed7aa" rx="4"/><text class="s" x="290" y="818" text-anchor="middle">other apps frozen</text>
+  <rect x="410" y="797" width="250" height="34" fill="#fed7aa" rx="4"/><text class="s" x="535" y="818" text-anchor="middle">their connections closed</text>
+  <rect x="660" y="797" width="300" height="34" fill="#bfdbfe" rx="4"/><text class="s" x="810" y="818" text-anchor="middle">allowed connections stay as wake sources</text>
+  <rect x="960" y="797" width="200" height="34" fill="#e5e7eb" rx="4"/><text class="s" x="1060" y="818" text-anchor="middle">suspend</text>
+
+  <!-- dark wake-up -->
+  <rect x="170" y="849" width="240" height="34" fill="#e5e7eb" rx="4"/><text class="s" x="290" y="870" text-anchor="middle">asleep</text>
+  <rect x="410" y="849" width="250" height="34" fill="#fde68a" rx="4"/><text class="s" x="535" y="870" text-anchor="middle">timer or allowed packet wakes</text>
+  <rect x="660" y="849" width="300" height="34" fill="#bfdbfe" rx="4"/><text class="s" x="810" y="870" text-anchor="middle">only allowed apps run, others stay frozen</text>
+  <rect x="960" y="849" width="200" height="34" fill="#e5e7eb" rx="4"/><text class="s" x="1060" y="870" text-anchor="middle">back to sleep</text>
+
+  <!-- full wake-up -->
+  <rect x="170" y="901" width="240" height="34" fill="#fde68a" rx="4"/><text class="s" x="290" y="922" text-anchor="middle">user or call wakes</text>
+  <rect x="410" y="901" width="250" height="34" fill="#bfdbfe" rx="4"/><text class="s" x="535" y="922" text-anchor="middle">all apps thawed</text>
+  <rect x="660" y="901" width="300" height="34" fill="#bfdbfe" rx="4"/><text class="s" x="810" y="922" text-anchor="middle">other apps reconnect</text>
+  <rect x="960" y="901" width="200" height="34" fill="#e5e7eb" rx="4"/><text class="s" x="1060" y="922" text-anchor="middle">normal use</text>
+</svg>
+</div>
+</body>
+</html>
