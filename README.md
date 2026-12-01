@@ -32,6 +32,10 @@ The source of the drawing is [docs/architecture.html](docs/architecture.html).
 Implemented: the shared windows (session service `lulld`). The other parts of the target architecture are not
 implemented yet.
 
+## Outlook
+
+- [Wake statistics](docs/wake-statistics.md): which source and which app woke the phone how often.
+
 ## Shared windows
 
 Messengers, mail clients and push services need to do a little work now and then while the phone sleeps: send a

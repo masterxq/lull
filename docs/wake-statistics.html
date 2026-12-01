@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>lull – wake statistics (outlook)</title>
+<style>
+  body { margin: 0; padding: 24px; background: #ffffff; font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; color: #1f2937; }
+  h1 { font-size: 20px; margin: 0 0 4px 0; }
+  p.sub { margin: 0 0 16px 0; color: #4b5563; font-size: 13px; max-width: 900px; }
+  svg text { font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; }
+  .t { font-size: 13px; font-weight: bold; fill: #111827; }
+  .s { font-size: 11px; fill: #374151; }
+  .a { font-size: 11px; fill: #1f2937; }
+  .m { font-size: 11px; fill: #1f2937; font-family: "DejaVu Sans Mono", monospace; }
+  .core { fill: #dbeafe; stroke: #2563eb; stroke-width: 1.6; }
+  .std { fill: #f3f4f6; stroke: #9ca3af; stroke-width: 1.2; }
+  .ln { stroke: #374151; stroke-width: 1.4; fill: none; marker-end: url(#ar); }
+</style>
+</head>
+<body>
+<h1>lull: wake statistics (outlook)</h1>
+<p class="sub">Which source and which app woke the phone how often.</p>
+<svg width="900" height="470" viewBox="0 0 900 470" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#374151"/></marker>
+  </defs>
+
+  <!-- monitor -->
+  <rect class="std" x="250" y="10" width="400" height="56" rx="8"/>
+  <text class="t" x="265" y="32">Monitor</text>
+  <text class="s" x="265" y="51">command line tool, later a page in the settings</text>
+  <path class="ln" d="M450,128 V68"/><text class="a" x="458" y="102">statistics over D-Bus</text>
+
+  <!-- session part -->
+  <rect class="core" x="150" y="130" width="600" height="80" rx="8"/>
+  <text class="t" x="165" y="152">lull – session part</text>
+  <text class="s" x="165" y="172">one record per wake-up: time, wake type, source, app, time awake, window</text>
+  <text class="s" x="165" y="190">totals per source and per app</text>
+
+  <!-- sources -->
+  <path class="ln" d="M150,320 V260 H300 V212"/>
+  <path class="ln" d="M450,320 V212"/>
+  <path class="ln" d="M750,320 V260 H600 V212"/>
+
+  <rect class="std" x="30" y="322" width="250" height="88" rx="8"/>
+  <text class="t" x="45" y="344">Power manager</text>
+  <text class="s" x="45" y="364">wake type: timer, network,</text>
+  <text class="s" x="45" y="379">call, user</text>
+
+  <rect class="std" x="325" y="322" width="250" height="88" rx="8"/>
+  <text class="t" x="340" y="344">Kernel wakeup sources</text>
+  <text class="s" x="340" y="364">which device woke the system</text>
+  <text class="s" x="340" y="379">(RTC, modem, Wi-Fi, button)</text>
+
+  <rect class="core" x="620" y="322" width="250" height="88" rx="8"/>
+  <text class="t" x="635" y="344">lull – system part</text>
+  <text class="s" x="635" y="364">BPF probe at packet ingress:</text>
+  <text class="s" x="635" y="379">first packet after a wake-up</text>
+  <text class="s" x="635" y="394">→ socket → app (TCP and UDP)</text>
+
+  <!-- example -->
+  <text class="m" x="30" y="440">Today 37 wake-ups: 20 windows · 12 network (9 Messenger, 2 Mail, 1 no app) · 5 user</text>
+</svg>
+</body>
+</html>
