@@ -39,6 +39,25 @@ itself is described in the [README](../README.md#interface) and in
 - Call `Done(window)` as soon as you are finished, also when your work failed. The phone goes back to sleep when all
   applications of the window are done; every second you keep it awake costs battery.
 
+## Data that wakes the phone
+
+Incoming data on a connection kept open in the sleep (Wi-Fi with wake-on-WLAN, mobile data) wakes the phone outside
+of any window, and the display stays off. Nobody ends such a wakeup on your behalf:
+
+- The power manager lets the phone sleep again 5 s after a wakeup by the network alone (PowerDevil), unless the
+  user touches it or a suspend inhibition is held. Wakeups by the RTC (windows, alarms) and by the modem (calls, SMS)
+  keep the longer time (30 s).
+- Read the data right away; that is enough for short messages. If handling it takes longer (fetching, decrypting,
+  storing), take a suspend inhibition within those 5 s and hold it for exactly that time: logind
+  `Inhibit("sleep", <name>, <why>, "block")` and close the returned file descriptor when done, or
+  `Inhibit(<name>, <why>)` of `org.freedesktop.PowerManagement.Inhibit` (object
+  `/org/freedesktop/PowerManagement/Inhibit`) and `UnInhibit(cookie)`; PowerDevil drops it when you leave the bus.
+  A `delay` or `block-weak` inhibitor does not keep the phone awake. The phone sleeps as soon as the last inhibition
+  is released, not before the 5 s are over; as long as one exists, the phone stays awake.
+- The same holds for work you start on every resume (for example a fetch after `PrepareForSleep(false)`): a resume by
+  data gives you only those few seconds without an inhibition. Prefer a lull window for periodic work.
+- Show the user what matters with a notification; turning the display on is up to the user or to a call.
+
 ## Interval
 
 - Register with the longest gap between two runs that you can tolerate, not the shortest you would like. lull runs
