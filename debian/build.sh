@@ -61,6 +61,8 @@ deb=lull_${V}_$ARCH.deb
 [ -f "$deb" ] || fail "no $deb"
 dpkg-deb -c "$deb" > "$W/contents"
 grep -q '/usr/libexec/lulld$' "$W/contents" || fail "$deb: no lulld"
+grep -q '/usr/libexec/lull-system$' "$W/contents" || fail "$deb: no lull-system"
+grep -q '/usr/lib/systemd/system/lull-system.service$' "$W/contents" || fail "$deb: no lull-system.service"
 sha256sum -- lull_"$V"* > SHA256SUMS."$V"
 cp SHA256SUMS."$V" SHA256SUMS
 echo "version=$V" > VERSION

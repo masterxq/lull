@@ -11,8 +11,11 @@
 #include <QSet>
 #include <QTimer>
 
+#include "apps.h"
 #include "network.h"
+#include "wakes.h"
 #include "wifi.h"
+#include "work.h"
 
 class QDBusServiceWatcher;
 class Scheduler;
@@ -34,6 +37,19 @@ struct Config {
     bool wifiOffWhileDark = true;
     // a window due within this share of the period runs early when the system is awake anyway
     double earlyShare = 0.25;
+    // applications are frozen before the system sleeps and stay so in wakeups that leave the display off
+    bool freezeApps = true;
+    // an application that handles data or runs in a window without registration is done after this long without
+    // activity (milliseconds)
+    uint idleMs = 1500;
+    // and keeps a wakeup by the network at most this long (milliseconds)
+    uint busyLimitMs = 20000;
+    // a service (not an application) that received the packet is done after this long without activity
+    uint serviceIdleMs = 300;
+    // after a wakeup by the network, longest wait for the first packet that reaches a socket (milliseconds)
+    uint packetWaitMs = 1500;
+    // applications that run while the display is off: section [allow]
+    QHash<QString, Apps::Allowed> allowed;
 
     static Config load();
 };
@@ -46,6 +62,9 @@ class Registration : public QObject, protected QDBusContext
 
 public:
     Registration(Scheduler *scheduler, uint id, const QString &owner, const QString &appId, uint interval, uint flags);
+    // an application of the allow list with an interval that knows nothing of lull: no owner, no Run; it runs while
+    // the window keeps the system awake, until it is idle
+    bool internal() const { return m_owner.isEmpty(); }
 
     QString path() const;
     uint id() const { return m_id; }
@@ -113,6 +132,18 @@ private Q_SLOTS:
 private:
     friend class WakeupReceiver;
     enum class Trigger { OwnWakeup, Timer, Early, Switch };
+    // the time between a resume and the next suspend
+    struct Wake {
+        bool active = false;
+        // the display stayed off so far
+        bool dark = false;
+        // lull ends this wakeup (own window, or the network with packet attribution)
+        bool managed = false;
+        bool handled = false;
+        bool waitingForPacket = false;
+        QStringList interfaces;
+        QElapsedTimer clock;
+    };
 
     void replan();
     void schedule();
@@ -128,6 +159,20 @@ private:
     void beforeSleep();
     void afterWifiDown(bool down);
     void checkDisplay();
+    void updateDisplayTimer();
+    void finishBeforeSleep();
+    void freezeBeforeSleep();
+    void startWake();
+    void endWake();
+    void onPacket(const PacketReports::Packet &packet);
+    void laterPacket(const PacketReports::Packet &packet);
+    void startWork(const QString &unit, const QString &cgroup, const QString &appId, std::optional<AppWork::Socket> socket,
+                   Registration *registration, int idleMs, int limitMs);
+    void pollWork();
+    void tryFinishWake();
+    void takeWakeLock();
+    void releaseWakeLock();
+    void thawOwner(Registration *registration);
 
     Config m_config;
     QDBusConnection m_session;
@@ -177,6 +222,29 @@ private:
 
     // resume seen, waiting whether it was our own wakeup before an early window
     QTimer m_resumeTimer;
+
+    Apps m_apps;
+    WakeSources m_sources;
+    PacketReports m_packets;
+    WakeLog *m_log;
+    Wake m_wake;
+    // PowerDevil called back for our wakeup before logind reported the resume
+    bool m_ownWakeupPending = false;
+    // and while the window before the sleep was open
+    bool m_ownWindowAfterSwitch = false;
+    // logind block inhibitor while lull holds a wakeup by the network up
+    QDBusUnixFileDescriptor m_wakeLock;
+    quint64 m_wakeLockRequest = 0;
+    QTimer m_packetTimer;
+    // applications lull waits for, by unit; the registration if it runs in a window
+    QHash<AppWork *, Registration *> m_work;
+    // units thawed in this wakeup (for a packet, a window), not frozen again before the next suspend
+    QSet<QString> m_thawedForWake;
+    QTimer m_workTimer;
+    QTimer m_freezeRetry;
+    // waiting for a notification sound to end, since (monotonic ms)
+    qint64 m_soundSince = -1;
+    QTimer m_soundTimer;
 };
 
 // object PowerDevil calls back on (org.kde.PowerManagement.wakeupCallback)

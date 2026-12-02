@@ -1,25 +1,29 @@
-# Wake statistics (outlook)
+# Wake statistics
 
-Not implemented yet. The goal: see at a glance which source and which app woke the phone how often, so that a
-battery drain in sleep can be traced to its cause.
+See at a glance which source and which application woke the phone how often, so that a battery drain in sleep can
+be traced to its cause.
 
 ![wake statistics](wake-statistics.png)
 
-For every wake-up lull keeps one record: time, wake type, source, app, time awake, and whether a window ran. Three
-inputs fill it:
+For every wakeup lulld keeps one record: time, kind, source, application, time awake and what ended it. Three inputs
+fill it:
 
-- **Power manager**: the wake type (timer, network, call, user).
-- **Kernel wakeup sources**: which device woke the system (RTC, modem, Wi-Fi, button), from the event counters in
-  `/sys/class/wakeup`.
-- **Packet ingress**: for a wake-up by the network, a BPF program at the ingress of the root cgroup
-  (`cgroup_skb/ingress`) notes the first packet delivered to a socket after the wake-up. The cgroup of that socket
-  names the app, since every app runs in its own systemd group. This works for TCP and UDP alike and needs no
-  kernel change. A packet that woke the phone but reached no socket (a connection that was already closed) is
-  recorded as "network, no app": a hint that the modem or the Wi-Fi chip should filter it. The program needs
-  privileges, so it belongs to the system part of lull.
+- **Kernel wakeup sources**: which device woke the system, from the event counters in `/sys/class/wakeup` before the
+  suspend and after the resume. A source on a network device, or on the parent device of network devices without
+  sources of their own (a Wi-Fi chip), is a wakeup by the network; a real-time clock is a timer; a window is a timer
+  wakeup that lull itself asked for.
+- **Packet ingress**: for a wakeup by the network, the system part (`lull-system`) notes the first packet delivered to
+  a socket after the resume with a BPF program at the ingress of the root cgroup (`cgroup_skb/ingress`). The cgroup of
+  that socket names the application, since every application runs in its own systemd unit. This works for TCP and UDP
+  alike and needs no kernel change. A wakeup by the network without a packet for a socket (a connection that was
+  already closed, a broadcast) is recorded as "no packet": a hint that the modem or the Wi-Fi chip should filter it.
+- **The end**: window, done, application, service, not allowed, no packet, display on (the user, a call or a
+  notification woke the phone fully), power manager (lull did not decide). The meanings are listed with the method
+  in [io.github.masterxq.Lull1.xml](../data/io.github.masterxq.Lull1.xml).
 
-A command line tool reads the statistics over D-Bus, later a page in the settings:
+The records of two weeks are kept in `$XDG_STATE_HOME/lull/wakes`. `lullctl wakes [hours]` prints a summary and the
+list, for example:
 
-    Today 37 wake-ups: 20 windows · 12 network (9 Messenger, 2 Mail, 1 no app) · 5 user
+    last 24 h: 37 wakeups, awake 61.0 s in total; 12 network (9 org.sigmo.Sigmo, 2 org.kde.kdeconnect, 1 no application), 5 other, 20 window; display on in 5
 
 The source of the drawing is [wake-statistics.html](wake-statistics.html).

@@ -69,4 +69,30 @@
     </method>
     <method name="Unregister"/>
   </interface>
+
+  <!--
+    io.github.masterxq.Lull1.Wakes on /io/github/masterxq/Lull1/wakes: statistics of the wakeups of the system, kept
+    for two weeks.
+  -->
+  <interface name="io.github.masterxq.Lull1.Wakes">
+    <!--
+      List: the wakeups since a time, the newest last.
+      @since: seconds since the epoch
+      @wakes: per wakeup (time, kind, source, app, awake, outcome):
+              time: resume, milliseconds since the epoch;
+              kind: window (a window of lull woke the system), timer (another timer), network, other, unknown;
+              source: what woke the system, the network interfaces or the names of the kernel wakeup sources;
+              app: application or service that received the first packet after a wakeup by the network ("other user"
+                   for a socket of another user), empty if none;
+              awake: milliseconds from the resume to the next suspend, 0 while the system is awake;
+              outcome: window, done (lull ended it when nothing held it up any more), application (an allowed
+                       application handled the data), service (a service read the data), not allowed (the packet was
+                       for an application that may not run while the display is off), no packet, display on (the
+                       user, a call or a notification woke the system fully), power manager (lull did not decide)
+    -->
+    <method name="List">
+      <arg name="since" type="t" direction="in"/>
+      <arg name="wakes" type="a(tsssus)" direction="out"/>
+    </method>
+  </interface>
 </node>

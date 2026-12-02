@@ -1,0 +1,26 @@
+[Unit]
+Description=lull: which application receives the packets that wake the system
+
+[Service]
+Type=dbus
+BusName=io.github.masterxq.Lull1.System
+ExecStart=@CMAKE_INSTALL_FULL_LIBEXECDIR@/lull-system
+Restart=on-failure
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

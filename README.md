@@ -29,12 +29,54 @@ The source of the drawing is [docs/architecture.html](docs/architecture.html).
 
 ## Status
 
-Implemented: the shared windows and the handling of Wi-Fi around system sleep (session service `lulld`). The
-other parts of the target architecture are not implemented yet.
+Implemented: the shared windows, the handling of Wi-Fi around system sleep, freezing of applications in wakeups that
+leave the display off with an allow list, the attribution of the packets that wake the phone and the wake
+statistics (session service `lulld`, system service `lull-system`). Freezing hidden applications while the phone is
+in use, closing connections, wake filters in the hardware and the wake budget are not implemented yet.
 
-## Outlook
+## Applications while the display is off
 
-- [Wake statistics](docs/wake-statistics.md): which source and which app woke the phone how often.
+Applications are the units of the session's `app.slice` (`app-*.scope`, `app-*.service`, as desktop environments
+start them) whose desktop entry is shown in the launcher. Autostarted agents and daemons without such an entry are
+services of the session and are never frozen, nor is anything outside the session.
+
+- **Freezing**: before the system sleeps, lulld freezes the applications (cgroup freezer through `FreezeUnit` of
+  the systemd user manager). They stay frozen in wakeups that leave the display off and are thawed as soon as a
+  display is on. An application that still holds a sleep inhibitor of logind is frozen only after it released it
+  (it would hold up every suspend), and not at all while it holds a block inhibitor.
+- **Allow list** (section `[allow]` of the configuration, by desktop entry id): `always` is never frozen (the dialer,
+  the SMS application and their services by default); `packets` is thawed for the data that wakes the phone for
+  it; an interval in seconds adds a window at least that often, also for applications that know nothing of lull (by
+  default the Signal client Sigmo, every 15 minutes).
+- **Data that wakes the phone**: the system part tells lulld which socket received the first packet after a wakeup
+  by the network. An allowed application is thawed and the phone stays awake (block inhibitor) until it is done; a
+  service gets the time to read the data; a packet for an application that may not run, or no packet at all, lets
+  the phone sleep again at once. Allowed applications and services that receive further packets while lulld holds
+  the wakeup up (on any interface) get their time as well.
+- **Done** without registration means: the unit used no CPU for `idle` seconds, holds no sleep inhibitor and left
+  no unread data on the socket of the packet; at most `busy-limit` seconds. Before the phone sleeps again lulld also
+  waits for an open playback stream of a sound card (notification sound), at most 8 s.
+
+## System part
+
+`lull-system` (system service, root) loads a BPF program at the ingress of the root cgroup (`cgroup_skb`). While
+armed, from `PrepareForSleep(true)` until 20 seconds after the resume, it records the first 64 packets that reach
+a socket after the system slept, with the cgroup of the socket; the cgroup names the application. Watchers on the
+system bus (`Watch()`) get a `Packet` signal per network interface and cgroup, described in
+[data/io.github.masterxq.Lull1.System.xml](data/io.github.masterxq.Lull1.System.xml); the cgroups of other users
+stay unnamed. The program needs a kernel with `CONFIG_CGROUP_BPF` and `CONFIG_SOCK_CGROUP_DATA` (5.12 or newer, for
+atomic operations and `bpf_link`); without the system part lulld attributes nothing, thaws the allowed applications
+on every wakeup by the network and leaves the end of the wakeup to the power manager.
+
+Which source woke the system lulld reads itself from the event counters of the kernel wakeup sources
+(`/sys/class/wakeup`): a source on a network device, or on the parent device of network devices without sources of
+their own (a Wi-Fi chip), is a wakeup by the network; a real-time clock is a timer.
+
+## Wake statistics
+
+lulld records every wakeup: time, kind (window, timer, network, other), source, the application or service that
+received the first packet, time awake and what ended it. `lullctl wakes [hours]` prints a summary and the list,
+the D-Bus method is `io.github.masterxq.Lull1.Wakes.List`; details in [docs/wake-statistics.md](docs/wake-statistics.md).
 
 ## Shared windows
 
@@ -77,7 +119,8 @@ bus.connect("io.github.masterxq.Lull1", handle, "io.github.masterxq.Lull1.Regist
 How an application should behave around sleep and windows: [docs/apps.md](docs/apps.md).
 
 `tests/probe.cpp` (`lull-probe`) is a complete client used for testing. `tests/net-test.sh <build directory>` runs
-lulld against fake logind, NetworkManager, PowerDevil and kernel interfaces on private buses.
+lulld against fake logind, NetworkManager, PowerDevil and kernel interfaces on private buses, `tests/apps-test.sh`
+in the same way against a fake systemd user manager and system part for freezing, packets and statistics.
 
 ## Scheduling
 
@@ -97,7 +140,7 @@ lulld against fake logind, NetworkManager, PowerDevil and kernel interfaces on p
 - The budget of a window (`budget`, default 20 s, at most 25 s) stays below the time PowerDevil keeps the phone
   awake after a wakeup that left the display off (30 s).
 
-Configuration: `/usr/share/lull/lull.conf` (defaults), overridden key by key by
+Configuration: `/usr/share/lull/lull.conf` (defaults, with all keys explained), overridden key by key by
 `/etc/lull.conf` and `~/.config/lull.conf`.
 
 ## Wi-Fi and system sleep
@@ -108,8 +151,8 @@ sleep, NetworkManager disconnects it before the suspend or the kernel during it.
 stays and lulld releases the inhibitor at once.
 
 - **Window before the sleep**: when such a Wi-Fi connection goes away and applications that need the network are
-  registered, lulld waits until NetworkManager has taken the Wi-Fi device down and runs a window for these
-  applications with the connections that are left (usually mobile data that stays connected in the sleep), after
+  registered (applications that only have windows by the allow list handle `PrepareForSleep` themselves), lulld
+  waits until NetworkManager has taken the Wi-Fi device down and runs a window for these applications with the connections that are left (usually mobile data that stays connected in the sleep), after
   a connectivity check as in every window. Its budget is `switch-budget`, at most the time logind waits for delay
   inhibitors (`InhibitDelayMaxUSec`, 5 s by default) minus 0.5 s. Without a reachable network there is no `Run`.
   This window does not count as a run of the interval. Then lulld releases the inhibitor.
@@ -128,20 +171,23 @@ lulld uses PowerDevil (Plasma):
 - `org.kde.Solid.PowerManagement.scheduleWakeup()` for exactly one wakeup, the next window; PowerDevil calls
   `org.kde.PowerManagement.wakeupCallback` on `/io/github/masterxq/Lull1/wakeup`. The device must report RTC
   wakeups as `timer` wakeups so that PowerDevil leaves the display off.
-- `org.kde.Solid.PowerManagement.wakeupHandled()` at the end of a window it woke the system for; PowerDevil then
-  suspends unless the user woke the phone, a call woke it or a suspend inhibition is held. Without that method
-  (unpatched PowerDevil) the phone sleeps again after PowerDevil's idle time.
-- logind `PrepareForSleep` to notice resumes for early windows and to act before the suspend (delay inhibitor),
-  NetworkManager for the connections and the connectivity check (permission `network-control`, granted to active
-  sessions by default; without it lulld relies on the connectivity state NetworkManager keeps itself).
+- `org.kde.Solid.PowerManagement.wakeupHandled()` at the end of a dark wakeup lull decides on (its own windows, and
+  wakeups by the network with the system part); PowerDevil then suspends unless the user woke the phone, a call
+  woke it or a suspend inhibition is held (then when the last one is released). Without that method (unpatched
+  PowerDevil) the phone sleeps again after PowerDevil's idle time.
+- logind `PrepareForSleep` to notice resumes for early windows and to act before the suspend (delay inhibitor), a
+  block inhibitor while an application handles data that woke the phone, `ListInhibitors` for the inhibitors of
+  applications, NetworkManager for the connections and the connectivity check (permission `network-control`,
+  granted to active sessions by default; without it lulld relies on the connectivity state NetworkManager keeps
+  itself), the systemd user manager for freezing.
 
 ## Building
 
     cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr && ninja -C build
 
-Needs Qt 6 (Core, DBus). Installs `lulld` to `libexec`, a D-Bus activation file, a systemd user unit
-(`lull.service`, part of the graphical session), the interface description and the default
-configuration.
+Needs Qt 6 (Core, DBus) and the Linux UAPI headers. Installs `lulld` and `lull-system` to `libexec`, `lullctl`, a
+D-Bus activation file, a systemd user unit (`lull.service`, part of the graphical session), a systemd system unit
+(`lull-system.service`) with its D-Bus policy, the interface descriptions and the default configuration.
 
 ## License
 

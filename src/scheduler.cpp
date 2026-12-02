@@ -23,6 +23,7 @@ namespace
 const auto Service = u"io.github.masterxq.Lull1"_s;
 const auto ManagerPath = u"/io/github/masterxq/Lull1"_s;
 const auto WakeupPath = u"/io/github/masterxq/Lull1/wakeup"_s;
+const auto WakesPath = u"/io/github/masterxq/Lull1/wakes"_s;
 const auto RegistrationInterface = u"io.github.masterxq.Lull1.Registration"_s;
 
 const auto PowerDevilService = u"org.kde.Solid.PowerManagement"_s;
@@ -37,6 +38,8 @@ const auto LogindInterface = u"org.freedesktop.login1.Manager"_s;
 constexpr uint MinInterval = 10;
 // after a resume, wait this long for the callback of our own wakeup before running a window early
 constexpr int ResumeSettleMs = 2000;
+// a wakeup asked of PowerDevil lies at least this far in the future (seconds)
+constexpr qulonglong MinWakeupLeadS = 2;
 // the fallback timer fires after PowerDevil's wakeup, so that the callback takes the window
 constexpr qint64 TimerLagMs = 2000;
 // longest wait for NetworkManager to take a Wi-Fi link down after PrepareForSleep(true)
@@ -45,8 +48,15 @@ constexpr int WifiDownWaitMs = 1500;
 constexpr qint64 SleepLockMarginMs = 500;
 // it needs at least this much time for the applications, else it does not start
 constexpr qint64 SwitchMinBudgetMs = 1000;
-// while the Wi-Fi radio is off and the system awake, the display state is checked this often
-constexpr int DisplayPollMs = 500;
+// while the Wi-Fi radio is off or applications are frozen and the system awake, the display state is checked this
+// often
+constexpr int DisplayPollMs = 250;
+// applications lull waits for are checked this often
+constexpr int WorkPollMs = 250;
+// a holder of a delay inhibitor is frozen once it released it, checked this often before the suspend
+constexpr int FreezeRetryMs = 100;
+// longest wait for a notification sound to end after the applications are done
+constexpr qint64 SoundWaitMs = 8000;
 
 qint64 now()
 {
@@ -83,11 +93,38 @@ Config Config::load()
         settings.endGroup();
         settings.beginGroup(u"wifi"_s);
         config.wifiOffWhileDark = settings.value(u"off-while-dark"_s, config.wifiOffWhileDark).toBool();
+        settings.endGroup();
+        settings.beginGroup(u"apps"_s);
+        config.freezeApps = settings.value(u"freeze"_s, config.freezeApps).toBool();
+        config.idleMs = uint(settings.value(u"idle"_s, config.idleMs / 1000.0).toDouble() * 1000);
+        config.busyLimitMs = settings.value(u"busy-limit"_s, config.busyLimitMs / 1000).toUInt() * 1000;
+        config.serviceIdleMs = uint(settings.value(u"service-idle"_s, config.serviceIdleMs / 1000.0).toDouble() * 1000);
+        config.packetWaitMs = uint(settings.value(u"packet-wait"_s, config.packetWaitMs / 1000.0).toDouble() * 1000);
+        settings.endGroup();
+        // <application id>=always | packets | <window interval in seconds> | no
+        settings.beginGroup(u"allow"_s);
+        const QStringList ids = settings.childKeys();
+        for (const QString &id : ids) {
+            const QString value = settings.value(id).toString().trimmed();
+            bool ok = false;
+            const uint interval = value.toUInt(&ok);
+            if (value == u"always"_s) {
+                config.allowed.insert(id, {true, 0});
+            } else if (value == u"packets"_s || (ok && interval > 0)) {
+                config.allowed.insert(id, {false, ok ? interval : 0});
+            } else {
+                config.allowed.remove(id);
+            }
+        }
     }
     config.minPeriod = std::max(config.minPeriod, MinInterval);
     config.maxPeriod = std::max(config.maxPeriod, config.minPeriod);
     config.budgetMs = std::clamp(config.budgetMs, 1000u, 25000u);
     config.earlyShare = std::clamp(config.earlyShare, 0.0, 0.5);
+    config.idleMs = std::clamp(config.idleMs, 200u, 10000u);
+    config.serviceIdleMs = std::clamp(config.serviceIdleMs, 100u, 10000u);
+    config.busyLimitMs = std::clamp(config.busyLimitMs, 1000u, 120000u);
+    config.packetWaitMs = std::clamp(config.packetWaitMs, 100u, 5000u);
     return config;
 }
 
@@ -157,8 +194,12 @@ Scheduler::Scheduler(const Config &config, QObject *parent)
     , m_system(QDBusConnection::systemBus())
     , m_watcher(new QDBusServiceWatcher(this))
     , m_network(m_system)
+    , m_apps(m_session, m_system)
+    , m_packets(m_system)
+    , m_log(new WakeLog(this))
 {
     m_clock.start();
+    m_apps.setAllowed(m_config.allowed);
     m_watcher->setConnection(m_session);
     m_watcher->setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
     connect(m_watcher, &QDBusServiceWatcher::serviceUnregistered, this, &Scheduler::onOwnerGone);
@@ -177,6 +218,24 @@ Scheduler::Scheduler(const Config &config, QObject *parent)
     });
     m_displayTimer.setInterval(DisplayPollMs);
     connect(&m_displayTimer, &QTimer::timeout, this, &Scheduler::checkDisplay);
+    m_packetTimer.setSingleShot(true);
+    connect(&m_packetTimer, &QTimer::timeout, this, [this] {
+        if (m_wake.waitingForPacket) {
+            m_wake.waitingForPacket = false;
+            qCInfo(lcWindow) << "no packet after the wakeup by the network";
+            if (WakeEntry *entry = m_log->current()) {
+                entry->outcome = u"no packet"_s;
+            }
+            tryFinishWake();
+        }
+    });
+    m_workTimer.setInterval(WorkPollMs);
+    connect(&m_workTimer, &QTimer::timeout, this, &Scheduler::pollWork);
+    m_freezeRetry.setSingleShot(true);
+    connect(&m_freezeRetry, &QTimer::timeout, this, &Scheduler::freezeBeforeSleep);
+    m_soundTimer.setSingleShot(true);
+    connect(&m_soundTimer, &QTimer::timeout, this, &Scheduler::tryFinishWake);
+    connect(&m_packets, &PacketReports::packet, this, &Scheduler::onPacket);
     m_resumeTimer.setSingleShot(true);
     m_resumeTimer.setInterval(ResumeSettleMs);
     connect(&m_resumeTimer, &QTimer::timeout, this, [this] {
@@ -205,6 +264,26 @@ bool Scheduler::start()
         m_inhibitDelayMaxMs = qint64(delayMax.toULongLong() / 1000);
     }
     takeSleepLock();
+    // awake now: the time until the first suspend counts as a wakeup without statistics
+    m_wake.active = true;
+    m_wake.dark = !WifiRadio::displayOn().value_or(true);
+    m_wake.clock.start();
+    m_packets.start();
+    if (!m_session.registerObject(WakesPath, m_log, QDBusConnection::ExportScriptableSlots)) {
+        qCWarning(lcWindow) << "cannot export the wake statistics";
+    }
+    // applications of the allow list with an interval get windows without registering
+    for (auto it = m_config.allowed.cbegin(); it != m_config.allowed.cend(); ++it) {
+        if (it->interval) {
+            auto *registration = new Registration(this, m_nextId++, QString(), it.key(), it->interval, FlagNetwork);
+            registration->lastRun = now();
+            m_registrations.insert(registration->path(), registration);
+            qCInfo(lcWindow) << "window for" << it.key() << "at least every" << registration->interval() << "s";
+        }
+    }
+    if (!m_registrations.isEmpty()) {
+        replan();
+    }
     if (m_radio.blocked()) {
         // left blocked by a previous instance
         qCInfo(lcWindow) << "Wi-Fi radio on again";
@@ -217,6 +296,7 @@ bool Scheduler::start()
 
 void Scheduler::stop()
 {
+    m_apps.thawAll(true);
     if (m_radio.blocked()) {
         qCInfo(lcWindow) << "Wi-Fi radio on again";
         m_radio.unblock();
@@ -347,7 +427,12 @@ void Scheduler::schedule()
 {
     armTimer();
 
-    const qulonglong at = nextWindow();
+    // PowerDevil refuses a time in the past: an overdue window wakes the system shortly after it fell asleep
+    qulonglong at = nextWindow();
+    const qulonglong soonest = qulonglong(now() / 1000) + MinWakeupLeadS;
+    if (at && at < soonest) {
+        at = soonest;
+    }
     if (at && at == m_requestedAt && (m_cookie || m_requestPending)) {
         return;
     }
@@ -397,6 +482,17 @@ void Scheduler::ownWakeup(int cookie)
     }
     m_cookie = 0; // fired, PowerDevil forgot it
     m_requestedAt = 0;
+    // PowerDevil may call back before logind reports the resume
+    if (m_wake.active) {
+        m_wake.managed = true;
+        // a callback later in a wakeup (PowerDevil also calls back while the system is awake) did not wake it
+        WakeEntry *entry = m_log->current();
+        if (entry && m_wake.clock.elapsed() < ResumeSettleMs) {
+            entry->kind = u"window"_s;
+        }
+    } else {
+        m_ownWakeupPending = true;
+    }
     runWindow(Trigger::OwnWakeup);
 }
 
@@ -404,16 +500,22 @@ void Scheduler::runWindow(Trigger trigger)
 {
     if (m_windowOpen) {
         if (trigger == Trigger::OwnWakeup) {
-            m_windowOwnWakeup = true;
+            // the window before the sleep is still open when the own wakeup comes: the window follows the resume
+            if (m_windowTrigger == Trigger::Switch) {
+                m_ownWindowAfterSwitch = true;
+            } else {
+                m_windowOwnWakeup = true;
+            }
         }
         return;
     }
     if (trigger == Trigger::Switch) {
         // the system is about to sleep and Wi-Fi went away: the applications that need the network move their
         // connections to what is left (mobile data) while the sleep inhibitor holds the suspend up
+        // applications without registration handle PrepareForSleep themselves
         m_toRun.clear();
         for (Registration *registration : std::as_const(m_registrations)) {
-            if (registration->flags() & FlagNetwork) {
+            if (registration->flags() & FlagNetwork && !registration->internal()) {
                 m_toRun << registration;
             }
         }
@@ -421,7 +523,7 @@ void Scheduler::runWindow(Trigger trigger)
         if (m_toRun.isEmpty() || left < SwitchMinBudgetMs) {
             qCInfo(lcWindow) << "no window before the sleep:" << m_toRun.size() << "registrations need the network,"
                              << left << "ms left";
-            releaseSleepLock();
+            finishBeforeSleep();
             return;
         }
         m_windowNominal = now();
@@ -469,8 +571,12 @@ void Scheduler::runWindow(Trigger trigger)
     qCInfo(lcWindow) << "window" << m_window << "(" << names[int(trigger)] << ", planned" << when(m_windowNominal)
                      << ")" << m_toRun.size() << "of" << m_registrations.size() << "due";
 
-    // the next window follows on the grid; plan it now, so that it is armed whatever happens in this one
+    // the next window follows on the grid; plan it now, so that it is armed whatever happens in this one. A window
+    // that ran late (the system slept through its time) skips the grid points that are past already.
     m_nextAt = m_windowNominal + p;
+    while (m_nextAt <= m_windowStart) {
+        m_nextAt += p;
+    }
     schedule();
 
     if (m_toRun.isEmpty()) {
@@ -511,19 +617,55 @@ void Scheduler::startRuns(uint network)
         m_windowBudgetMs = m_config.budgetMs;
     }
     const qint64 start = now();
+    QList<Registration *> nothingToDo;
     for (Registration *registration : std::as_const(m_toRun)) {
         registration->pendingWindow = m_window;
         if (m_windowTrigger != Trigger::Switch) {
             // the extra window before the sleep does not count as a run of the interval
             registration->lastRun = start;
         }
-        sendRun(registration, network);
+        if (!registration->internal()) {
+            thawOwner(registration);
+            sendRun(registration, network);
+            continue;
+        }
+        // without a reachable network the application would only wait for it
+        const Apps::Unit unit = m_apps.unitOfApp(registration->appId());
+        if (unit.name.isEmpty() || (registration->flags() & FlagNetwork && !network)) {
+            nothingToDo << registration;
+            continue;
+        }
+        startWork(unit.name, m_apps.cgroupOfUnit(unit.name), unit.appId, std::nullopt, registration, int(m_config.idleMs),
+                  int(m_windowBudgetMs));
     }
     qCInfo(lcWindow) << "window" << m_window << "runs" << m_toRun.size() << "after" << start - m_windowStart
                      << "ms, network" << network << "budget" << m_windowBudgetMs << "ms";
     m_budgetTimer.start(int(m_windowBudgetMs));
     if (m_toRun.isEmpty()) {
         endWindow("nothing due");
+        return;
+    }
+    const uint window = m_window;
+    for (Registration *registration : std::as_const(nothingToDo)) {
+        done(registration, window);
+    }
+}
+
+// a registered application may be frozen (the system slept): it gets the window
+void Scheduler::thawOwner(Registration *registration)
+{
+    if (!m_apps.anyFrozen() || !m_session.interface()) {
+        return;
+    }
+    const QDBusReply<uint> pid = m_session.interface()->servicePid(registration->owner());
+    if (!pid.isValid()) {
+        return;
+    }
+    const Apps::Unit unit = m_apps.unitOfPid(pid.value());
+    if (!unit.name.isEmpty() && m_apps.isFrozen(unit.name)) {
+        qCInfo(lcWindow).noquote() << "window" << m_window << "thaws" << unit.name;
+        m_apps.thaw(unit.name);
+        m_thawedForWake.insert(unit.name);
     }
 }
 
@@ -559,6 +701,15 @@ void Scheduler::endWindow(const char *reason)
     if (!m_windowOpen) {
         return;
     }
+    // work of applications in this window that is still going on is cut short with it
+    for (auto it = m_work.begin(); it != m_work.end();) {
+        if (it.value()) {
+            it.key()->deleteLater();
+            it = m_work.erase(it);
+        } else {
+            ++it;
+        }
+    }
     m_budgetTimer.stop();
     m_network.cancelReachable();
     m_waitingForNetwork = false;
@@ -573,17 +724,18 @@ void Scheduler::endWindow(const char *reason)
     m_windowOpen = false;
     qCInfo(lcWindow).noquote() << "window" << m_window << "ends after" << now() - m_windowStart << "ms:" << reason
                                << (late.isEmpty() ? QString() : u"(no answer: "_s + late.join(u", "_s) + u")"_s);
-    if (m_windowOwnWakeup) {
-        // the window woke the system: PowerDevil lets it sleep again unless the user woke it meanwhile
-        m_session.call(QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"wakeupHandled"_s),
-                       QDBus::NoBlock);
-    }
+    const bool own = m_windowOwnWakeup;
     m_windowOwnWakeup = false;
     if (m_windowTrigger == Trigger::Switch) {
-        releaseSleepLock();
+        finishBeforeSleep();
         return;
     }
     replan();
+    if (own) {
+        // the window woke the system: it may sleep again once nothing else holds it up
+        m_wake.managed = true;
+    }
+    tryFinishWake();
 }
 
 // A delay inhibitor lets lulld act between PrepareForSleep(true) and the suspend; it is released as soon as there
@@ -633,7 +785,7 @@ void Scheduler::beforeSleep()
         }
     }
     if (interfaces.isEmpty()) {
-        releaseSleepLock();
+        finishBeforeSleep();
         return;
     }
     qCInfo(lcWindow).noquote() << "Wi-Fi" << interfaces.join(u", "_s) << "disconnects for the sleep";
@@ -642,10 +794,10 @@ void Scheduler::beforeSleep()
         qCInfo(lcWindow) << "Wi-Fi radio off until the display is on";
     }
     const bool needsNetwork = std::any_of(m_registrations.cbegin(), m_registrations.cend(), [](const Registration *registration) {
-        return registration->flags() & FlagNetwork;
+        return registration->flags() & FlagNetwork && !registration->internal();
     });
     if (!needsNetwork) {
-        releaseSleepLock();
+        finishBeforeSleep();
         return;
     }
     m_network.waitDown(devices, WifiDownWaitMs, [this](bool down) {
@@ -660,24 +812,366 @@ void Scheduler::afterWifiDown(bool down)
     }
     if (!down) {
         qCInfo(lcWindow) << "Wi-Fi still connected after" << WifiDownWaitMs << "ms";
-        releaseSleepLock();
+        finishBeforeSleep();
         return;
     }
     runWindow(Trigger::Switch);
 }
 
+void Scheduler::updateDisplayTimer()
+{
+    const bool needed = m_radio.blocked() || m_apps.anyFrozen() || (m_wake.active && m_wake.dark);
+    if (needed && !m_preparingSleep) {
+        if (!m_displayTimer.isActive()) {
+            m_displayTimer.start();
+        }
+    } else {
+        m_displayTimer.stop();
+    }
+}
+
+// The display came on (the user, a call or a notification woke the system fully): everything runs again.
 void Scheduler::checkDisplay()
 {
-    if (!m_radio.blocked()) {
-        m_displayTimer.stop();
+    const std::optional<bool> on = WifiRadio::displayOn();
+    if (on.has_value() && !*on) {
+        updateDisplayTimer();
         return;
     }
-    const std::optional<bool> on = WifiRadio::displayOn();
-    if (!on.has_value() || *on) {
+    if (m_radio.blocked()) {
         qCInfo(lcWindow) << "display on: Wi-Fi radio on again";
         m_radio.unblock();
-        m_displayTimer.stop();
     }
+    if (m_apps.anyFrozen()) {
+        qCInfo(lcWindow) << "display on: applications thawed";
+        m_apps.thawAll();
+    }
+    if (m_wake.active && m_wake.dark) {
+        m_wake.dark = false;
+        if (WakeEntry *entry = m_log->current()) {
+            entry->outcome = u"display on"_s;
+        }
+        // the work of the applications goes on without lull holding the system up
+        m_wake.waitingForPacket = false;
+        m_packetTimer.stop();
+        for (auto it = m_work.begin(); it != m_work.end();) {
+            if (!it.value()) {
+                it.key()->deleteLater();
+                it = m_work.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        m_soundTimer.stop();
+        releaseWakeLock();
+    }
+    updateDisplayTimer();
+}
+
+// The delay inhibitor is released once the work before the sleep is done: the window for the network and the
+// freezing of the applications.
+void Scheduler::finishBeforeSleep()
+{
+    if (!m_preparingSleep) {
+        return;
+    }
+    // without a display state nobody would thaw them
+    if (!m_config.freezeApps || !WifiRadio::displayOn().has_value()) {
+        releaseSleepLock();
+        return;
+    }
+    freezeBeforeSleep();
+}
+
+void Scheduler::freezeBeforeSleep()
+{
+    if (!m_preparingSleep) {
+        return;
+    }
+    m_apps.freeze({}, [this](const QStringList &postponed) {
+        if (!m_preparingSleep) {
+            return;
+        }
+        // holders of a delay inhibitor get frozen once they released it, as long as logind waits for us
+        const qint64 left = m_prepareStart + m_inhibitDelayMaxMs - SleepLockMarginMs - m_clock.elapsed();
+        if (postponed.isEmpty() || left < FreezeRetryMs) {
+            releaseSleepLock();
+            return;
+        }
+        m_freezeRetry.start(FreezeRetryMs);
+    });
+}
+
+void Scheduler::startWake()
+{
+    const bool own = m_ownWakeupPending || (m_windowOpen && m_windowOwnWakeup);
+    m_ownWakeupPending = false;
+    m_wake = Wake();
+    m_wake.active = true;
+    m_wake.clock.start();
+    m_wake.managed = own;
+    const WakeSources::Cause cause = m_sources.cause();
+    static const char *const kinds[] = {"unknown", "timer", "network", "other"};
+    WakeEntry entry;
+    entry.time = quint64(now());
+    entry.kind = own ? u"window"_s : QString::fromLatin1(kinds[int(cause.kind)]);
+    entry.source = (cause.interfaces.isEmpty() ? cause.sources : cause.interfaces).join(u',');
+    m_log->begin(entry);
+
+    // without a display state a wakeup counts as dark (windows end as before) but nothing is frozen or thawed
+    const std::optional<bool> display = WifiRadio::displayOn();
+    m_wake.dark = !display.value_or(false);
+    qCInfo(lcWindow).noquote() << "resumed:" << entry.kind << entry.source << (m_wake.dark ? "display off" : "display on");
+    if (!m_wake.dark) {
+        checkDisplay();
+        return;
+    }
+    // applications that held a sleep inhibitor while the system went to sleep, or that started in between
+    if (m_config.freezeApps && display.has_value()) {
+        m_apps.freeze(m_thawedForWake, [](const QStringList &) {});
+    }
+    if (cause.kind == WakeSources::Kind::Network) {
+        m_wake.interfaces = cause.interfaces;
+        if (m_packets.available()) {
+            // lull decides when this wakeup ends: at once if the packet is for nobody, else when the application is done
+            m_wake.managed = true;
+            m_wake.waitingForPacket = true;
+            m_packetTimer.start(int(m_config.packetWaitMs));
+            takeWakeLock();
+        } else {
+            // nothing tells which application the data is for: the allowed ones may take it, the power manager
+            // ends the wakeup
+            const auto units = m_apps.units();
+            for (const Apps::Unit &unit : units) {
+                if (m_apps.isFrozen(unit.name) && m_apps.allowedFor(unit.appId)) {
+                    m_apps.thaw(unit.name);
+                }
+            }
+            m_log->current()->outcome = u"power manager"_s;
+        }
+    }
+    updateDisplayTimer();
+    // an own window may be over already
+    tryFinishWake();
+}
+
+void Scheduler::endWake()
+{
+    if (!m_wake.active) {
+        return;
+    }
+    m_log->end(uint(m_wake.clock.elapsed()));
+    m_wake = Wake();
+    m_packetTimer.stop();
+    m_soundTimer.stop();
+    m_soundSince = -1;
+    for (auto it = m_work.begin(); it != m_work.end();) {
+        if (!it.value()) {
+            it.key()->deleteLater();
+            it = m_work.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    releaseWakeLock();
+}
+
+// The packet that woke the system decides: a frozen application that may not run now is no receiver (the system
+// sleeps again at once, it reads the data when the display is on); an allowed application is thawed and the system
+// waits until it is done; a service (of the system, the session or another user) is never frozen and gets the time
+// to read the data.
+void Scheduler::onPacket(const PacketReports::Packet &packet)
+{
+    if (!m_wake.active || !m_wake.managed) {
+        return;
+    }
+    if (!m_wake.waitingForPacket) {
+        laterPacket(packet);
+        return;
+    }
+    if (!m_wake.interfaces.contains(packet.interface)) {
+        return;
+    }
+    m_wake.waitingForPacket = false;
+    m_packetTimer.stop();
+    const Apps::Unit unit = packet.cgroup.isEmpty() ? Apps::Unit() : m_apps.unitOfCgroup(packet.cgroup);
+    const QString receiver = !unit.appId.isEmpty() ? unit.appId : packet.cgroup.isEmpty() ? u"other user"_s : packet.cgroup;
+    WakeEntry *entry = m_log->current();
+    if (entry) {
+        entry->app = receiver;
+    }
+    if (!m_wake.dark) {
+        return;
+    }
+    const AppWork::Socket socket{packet.family, packet.protocol, packet.localPort, packet.remotePort};
+    const qint64 after = m_wake.clock.elapsed();
+    if (unit.isApp) {
+        const auto allowed = m_apps.allowedFor(unit.appId);
+        if (!allowed) {
+            qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << receiver << "after" << after
+                                       << "ms: application not allowed to run now";
+            if (entry) {
+                entry->outcome = u"not allowed"_s;
+            }
+            tryFinishWake();
+            return;
+        }
+        qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << receiver << "after" << after
+                                   << "ms: waiting until it is done";
+        if (entry) {
+            entry->outcome = u"application"_s;
+        }
+        startWork(unit.name, packet.cgroup, unit.appId, socket, nullptr, int(m_config.idleMs), int(m_config.busyLimitMs));
+        return;
+    }
+    qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << receiver << "after" << after
+                               << "ms: service, waiting until it read the data";
+    if (entry) {
+        entry->outcome = u"service"_s;
+    }
+    startWork(unit.name, packet.cgroup, receiver, socket, nullptr, int(m_config.serviceIdleMs), int(m_config.busyLimitMs));
+}
+
+// Further packets in a dark wakeup lull holds up (on any interface): an allowed application or a service that
+// receives one gets its time as well; data for an application that may not run waits in its socket.
+void Scheduler::laterPacket(const PacketReports::Packet &packet)
+{
+    if (!m_wake.dark || m_wake.handled || packet.cgroup.isEmpty()) {
+        return;
+    }
+    const Apps::Unit unit = m_apps.unitOfCgroup(packet.cgroup);
+    if (unit.name.isEmpty()) {
+        return;
+    }
+    for (const AppWork *work : m_work.keys()) {
+        if (work->unit() == unit.name) {
+            return;
+        }
+    }
+    const AppWork::Socket socket{packet.family, packet.protocol, packet.localPort, packet.remotePort};
+    if (unit.isApp) {
+        if (!m_apps.allowedFor(unit.appId)) {
+            return;
+        }
+        qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << unit.appId << "after"
+                                   << m_wake.clock.elapsed() << "ms: waiting until it is done as well";
+        startWork(unit.name, packet.cgroup, unit.appId, socket, nullptr, int(m_config.idleMs), int(m_config.busyLimitMs));
+        return;
+    }
+    qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << unit.appId << "after"
+                               << m_wake.clock.elapsed() << "ms: service, waiting until it read the data as well";
+    startWork(unit.name, packet.cgroup, unit.appId, socket, nullptr, int(m_config.serviceIdleMs), int(m_config.busyLimitMs));
+}
+
+void Scheduler::startWork(const QString &unit, const QString &cgroup, const QString &appId, std::optional<AppWork::Socket> socket,
+                          Registration *registration, int idleMs, int limitMs)
+{
+    if (m_apps.isFrozen(unit)) {
+        m_apps.thaw(unit);
+    }
+    m_thawedForWake.insert(unit);
+    auto *work = new AppWork(unit, cgroup, appId, socket, idleMs, limitMs, this);
+    m_work.insert(work, registration);
+    const uint window = m_window;
+    connect(work, &AppWork::finished, this, [this, work, window](const QString &reason) {
+        const auto it = m_work.find(work);
+        if (it == m_work.end()) {
+            return;
+        }
+        Registration *registration = it.value();
+        m_work.erase(it);
+        work->deleteLater();
+        qCInfo(lcWindow).noquote() << work->appId() << "done after" << work->elapsed() << "ms (" << reason << ")";
+        if (m_work.isEmpty()) {
+            m_workTimer.stop();
+        }
+        if (registration) {
+            done(registration, window);
+        } else {
+            tryFinishWake();
+        }
+    });
+    if (!m_workTimer.isActive()) {
+        m_workTimer.start();
+    }
+}
+
+void Scheduler::pollWork()
+{
+    if (m_work.isEmpty()) {
+        m_workTimer.stop();
+        return;
+    }
+    const QSet<QString> inhibitors = m_apps.sleepInhibitors(true);
+    const auto works = m_work.keys();
+    for (AppWork *work : works) {
+        if (m_work.contains(work)) {
+            work->poll(inhibitors);
+        }
+    }
+}
+
+// A dark wakeup lull manages ends when nothing holds it up any more: no packet expected, no window, no application
+// at work, no notification sound. PowerDevil then suspends unless something else inhibits it.
+void Scheduler::tryFinishWake()
+{
+    if (!m_wake.active || !m_wake.dark || !m_wake.managed || m_wake.handled || m_preparingSleep) {
+        return;
+    }
+    if (m_wake.waitingForPacket || m_windowOpen
+        || std::any_of(m_work.cbegin(), m_work.cend(), [](const Registration *registration) {
+               return registration == nullptr;
+           })) {
+        return;
+    }
+    if (AppWork::soundPlaying()) {
+        if (m_soundSince < 0) {
+            m_soundSince = m_clock.elapsed();
+        }
+        if (m_clock.elapsed() - m_soundSince < SoundWaitMs) {
+            m_soundTimer.start(WorkPollMs);
+            return;
+        }
+    }
+    m_wake.handled = true;
+    WakeEntry *entry = m_log->current();
+    if (entry && entry->outcome.isEmpty()) {
+        entry->outcome = entry->kind == u"window"_s ? u"window"_s : u"done"_s;
+    }
+    qCInfo(lcWindow) << "wakeup handled after" << m_wake.clock.elapsed() << "ms";
+    // PowerDevil suspends right away, or when the last inhibitor goes
+    m_session.call(QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"wakeupHandled"_s),
+                   QDBus::NoBlock);
+    releaseWakeLock();
+}
+
+void Scheduler::takeWakeLock()
+{
+    if (m_wakeLock.isValid()) {
+        return;
+    }
+    auto msg = QDBusMessage::createMethodCall(LogindService, LogindPath, LogindInterface, u"Inhibit"_s);
+    msg << u"sleep"_s << u"lull"_s << u"Data woke the system, deciding who handles it"_s << u"block"_s;
+    const quint64 request = ++m_wakeLockRequest;
+    auto *watcher = new QDBusPendingCallWatcher(m_system.asyncCall(msg), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, request](QDBusPendingCallWatcher *watcher) {
+        watcher->deleteLater();
+        const QDBusPendingReply<QDBusUnixFileDescriptor> reply = *watcher;
+        if (reply.isError()) {
+            qCWarning(lcWindow) << "no block inhibitor, logind:" << reply.error().message();
+            return;
+        }
+        // dropped when the wakeup ended before the answer
+        if (request == m_wakeLockRequest) {
+            m_wakeLock = reply.value();
+        }
+    });
+}
+
+void Scheduler::releaseWakeLock()
+{
+    ++m_wakeLockRequest;
+    m_wakeLock = QDBusUnixFileDescriptor();
 }
 
 void Scheduler::onPrepareForSleep(bool sleeping)
@@ -685,9 +1179,13 @@ void Scheduler::onPrepareForSleep(bool sleeping)
     if (sleeping) {
         m_resumeTimer.stop();
         m_displayTimer.stop();
+        m_freezeRetry.stop();
         m_preparingSleep = true;
         m_prepareStart = m_clock.elapsed();
         m_network.setFrozen(true);
+        endWake();
+        m_thawedForWake.clear();
+        m_sources.snapshot();
         if (m_windowOpen) {
             // the user or PowerDevil suspends during the window: the applications are frozen anyway
             m_windowOwnWakeup = false;
@@ -699,16 +1197,16 @@ void Scheduler::onPrepareForSleep(bool sleeping)
     if (m_windowOpen && m_windowTrigger == Trigger::Switch) {
         endWindow("system resumed");
     }
+    m_freezeRetry.stop();
     releaseSleepLock();
     takeSleepLock();
     m_network.setFrozen(false);
     // resumed: the monotonic timer stood still; a window near enough runs now unless our own wakeup comes
     armTimer();
     m_resumeTimer.start();
-    if (m_radio.blocked()) {
-        checkDisplay();
-        if (m_radio.blocked()) {
-            m_displayTimer.start();
-        }
+    if (m_ownWindowAfterSwitch) {
+        m_ownWindowAfterSwitch = false;
+        runWindow(Trigger::OwnWakeup);
     }
+    startWake();
 }

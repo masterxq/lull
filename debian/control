@@ -14,3 +14,7 @@ Description: keeps apps quiet in the background and while the phone sleeps
  Applications register with the longest gap they tolerate between two runs of
  their background work; the service wakes the system once for all of them and
  lets it sleep again when they are done (D-Bus service io.github.masterxq.Lull1).
+ Applications are frozen while the phone wakes up with the display off, except
+ those on the allow list when it is their turn. The system service lull-system
+ tells which application received the data that woke the phone (BPF), lullctl
+ shows the wake statistics.

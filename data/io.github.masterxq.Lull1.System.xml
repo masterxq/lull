@@ -1,0 +1,40 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  lull-system: the system part of lull. Service io.github.masterxq.Lull1.System on the system bus, object
+  /io/github/masterxq/Lull1/System, run as root by lull-system.service.
+
+  A BPF program at the ingress of the root cgroup records the first packets that reach a socket after each resume,
+  with the cgroup of the receiving socket. Every application runs in a cgroup of its own (systemd unit), so the cgroup
+  names the application the data that woke the system is for. A packet that reached no socket is not reported.
+-->
+<node>
+  <interface name="io.github.masterxq.Lull1.System">
+    <!--
+      Watch: the caller gets the signal Packet until it leaves the bus.
+    -->
+    <method name="Watch"/>
+    <!--
+      Packet: sent only to the watchers, for the first packet per network interface and cgroup during the first
+      20 seconds after a resume (at most 64 packets are recorded per resume).
+      @interface: network interface the packet came in on
+      @cgroup: cgroup of the socket below the cgroup root (e.g.
+               /user.slice/user-1000.slice/user@1000.service/app.slice/app-org.example.App-1234.scope); empty for a
+               socket of another user than the watcher's (root sees all)
+      @family: address family of the socket (AF_INET 2, AF_INET6 10)
+      @protocol: IPPROTO_TCP 6, IPPROTO_UDP 17, ...
+      @local_port: local port of the socket
+      @remote_port: remote port of the socket
+      @time: reception, CLOCK_MONOTONIC in microseconds
+    -->
+    <signal name="Packet">
+      <arg name="interface" type="s"/>
+      <arg name="cgroup" type="s"/>
+      <arg name="family" type="u"/>
+      <arg name="protocol" type="u"/>
+      <arg name="local_port" type="q"/>
+      <arg name="remote_port" type="q"/>
+      <arg name="time" type="t"/>
+    </signal>
+  </interface>
+</node>
