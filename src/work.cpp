@@ -95,20 +95,3 @@ qint64 AppWork::unread() const
     return unread;
 }
 
-bool AppWork::soundPlaying()
-{
-    const QDir asound(procRoot() + u"/asound"_s);
-    for (const QString &card : asound.entryList({u"card*"_s}, QDir::Dirs | QDir::NoDotAndDotDot)) {
-        const QDir cardDir(asound.filePath(card));
-        for (const QString &pcm : cardDir.entryList({u"pcm*p"_s}, QDir::Dirs | QDir::NoDotAndDotDot)) {
-            const QDir pcmDir(cardDir.filePath(pcm));
-            for (const QString &sub : pcmDir.entryList({u"sub*"_s}, QDir::Dirs | QDir::NoDotAndDotDot)) {
-                QFile status(pcmDir.filePath(sub) + u"/status"_s);
-                if (status.open(QIODevice::ReadOnly) && !status.readLine().startsWith("closed")) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}

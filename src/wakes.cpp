@@ -61,26 +61,8 @@ QString clean(QString text)
 }
 }
 
-void WakeSources::snapshot()
+QStringList WakeSources::interfaces(const QStringList &devices)
 {
-    m_counts.clear();
-    const QDir dir(sysfs() + u"/class/wakeup"_s);
-    const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
-    for (const QString &entry : entries) {
-        bool ok = false;
-        const quint64 count = readLine(dir.filePath(entry) + u"/event_count"_s).toULongLong(&ok);
-        if (ok) {
-            m_counts.insert(dir.filePath(entry), count);
-        }
-    }
-}
-
-WakeSources::Cause WakeSources::cause() const
-{
-    Cause cause;
-    if (m_counts.isEmpty()) {
-        return cause;
-    }
     // network devices: own sysfs directory and the device they hang off
     struct NetDevice {
         QString name;
@@ -92,56 +74,28 @@ WakeSources::Cause WakeSources::cause() const
     for (const QString &name : net.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
         netDevices.append({name, canonical(net.filePath(name)), canonical(net.filePath(name) + u"/device"_s)});
     }
+    // devices with a wakeup source of their own
     QSet<QString> devicesWithSource;
-    QList<std::pair<QString, QString>> fired; // name, device
-    for (auto it = m_counts.cbegin(); it != m_counts.cend(); ++it) {
-        const QString device = canonical(it.key() + u"/device"_s);
-        if (device.isEmpty() || device.contains(u"/devices/virtual/"_s)) {
-            continue;
-        }
-        devicesWithSource.insert(device);
-        bool ok = false;
-        const quint64 count = readLine(it.key() + u"/event_count"_s).toULongLong(&ok);
-        if (ok && count > it.value()) {
-            fired.append({readLine(it.key() + u"/name"_s), device});
+    const QDir wakeup(sysfs() + u"/class/wakeup"_s);
+    for (const QString &entry : wakeup.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
+        const QString device = canonical(wakeup.filePath(entry) + u"/device"_s);
+        if (!device.isEmpty()) {
+            devicesWithSource.insert(device);
         }
     }
-    bool timer = false;
-    bool network = false;
-    for (const auto &[name, device] : std::as_const(fired)) {
-        cause.sources << name;
-        QStringList interfaces;
+    QStringList result;
+    for (const QString &source : devices) {
+        const QString device = canonical(source).isEmpty() ? source : canonical(source);
         for (const NetDevice &netDevice : std::as_const(netDevices)) {
-            if (netDevice.path == device) {
-                interfaces = {netDevice.name};
-                break;
-            }
-            // reported at the parent device (e.g. a Wi-Fi chip): counts for its network devices unless they report
-            // wakeups themselves
-            if (netDevice.parent == device && !devicesWithSource.contains(netDevice.path)) {
-                interfaces << netDevice.name;
+            // the network device itself, or reported at its parent device (e.g. a Wi-Fi chip) when it reports no
+            // wakeups of its own
+            if ((netDevice.path == device || (netDevice.parent == device && !devicesWithSource.contains(netDevice.path)))
+                && !result.contains(netDevice.name)) {
+                result << netDevice.name;
             }
         }
-        if (!interfaces.isEmpty()) {
-            network = true;
-            for (const QString &interface : std::as_const(interfaces)) {
-                if (!cause.interfaces.contains(interface)) {
-                    cause.interfaces << interface;
-                }
-            }
-        } else if (QFileInfo::exists(device + u"/rtc"_s) || device.contains(u"/rtc/"_s)
-                   || canonical(device + u"/subsystem"_s).endsWith(u"/rtc"_s)) {
-            timer = true;
-        }
     }
-    if (network) {
-        cause.kind = Kind::Network;
-    } else if (timer) {
-        cause.kind = Kind::Timer;
-    } else if (!fired.isEmpty()) {
-        cause.kind = Kind::Other;
-    }
-    return cause;
+    return result;
 }
 
 PacketReports::PacketReports(const QDBusConnection &system, QObject *parent)

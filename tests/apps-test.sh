@@ -28,7 +28,7 @@ stamp() { echo "$(date +%s.%N) $T0" | awk '{ printf "%8.3f", $1 - $2 }'; }
 say() { echo "$(stamp) check: $*"; }
 R=$LULL_TEST_ROOT
 APPS=$R/sys/fs/cgroup$LULL_USER_CGROUP/app.slice
-mkdir -p "$R/sys/class/wakeup" "$R/sys/class/net" "$R/sys/class/drm/card0-DSI-1" "$R/sys/devices/platform/rtc/rtc/rtc0" \
+mkdir -p "$R/sys/class/wakeup" "$R/sys/class/net" "$R/sys/devices/platform/rtc/rtc/rtc0" \
 	"$R/sys/devices/platform/wifi/net/wlan0" "$R/proc/net" "$WORK/share/applications" "$XDG_STATE_HOME"
 # wakeup sources: the RTC and a Wi-Fi chip that reports for its interface
 for s in 0:rtc:rtc 1:wifi:wifi; do
@@ -40,20 +40,14 @@ for s in 0:rtc:rtc 1:wifi:wifi; do
 done
 ln -s ../../devices/platform/wifi/net/wlan0 "$R/sys/class/net/wlan0"
 ln -s ../../../wifi "$R/sys/devices/platform/wifi/net/wlan0/device"
-wake() { # source
-	local f=$R/sys/class/wakeup/wakeup$([ "$1" = rtc ] && echo 0 || echo 1)/event_count
-	echo $(($(cat "$f") + 1)) > "$f"
+# the power manager names the device of the wakeup source in its wake state
+wake() { # rtc | wifi
+	call Wake "'$1'"
 }
-printf 'connected\n' > "$R/sys/class/drm/card0-DSI-1/status"
 display() {
-	if [ "$1" = on ]; then
-		printf 'enabled\n' > "$R/sys/class/drm/card0-DSI-1/enabled"; printf 'On\n' > "$R/sys/class/drm/card0-DSI-1/dpms"
-	else
-		printf 'disabled\n' > "$R/sys/class/drm/card0-DSI-1/enabled"; printf 'Off\n' > "$R/sys/class/drm/card0-DSI-1/dpms"
-	fi
+	call Display "$([ "$1" = on ] && echo true || echo false)"
 	echo "$(stamp) test: display $1"
 }
-display off >/dev/null
 printf '  sl  local_address rem_address   st tx_queue rx_queue\n' > "$R/proc/net/tcp"
 
 # units: three applications, one allowed always, one daemon without a desktop entry

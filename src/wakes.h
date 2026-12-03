@@ -11,24 +11,13 @@
 
 class QDBusServiceWatcher;
 
-// What woke the system: the kernel wakeup sources (/sys/class/wakeup) whose event count grew between the
-// snapshot before the suspend and the resume. Only sources bound to a device count; a source on a network device,
-// or on the parent device of network devices that have no source of their own, is a wakeup by the network.
+// The network interfaces a wakeup came in on: the power manager names the devices of the wakeup sources
+// (/sys/class/wakeup); a source on a network device, or on the parent device of network devices that have no source
+// of their own, is a wakeup by that interface.
 class WakeSources
 {
 public:
-    enum class Kind { Unknown, Timer, Network, Other };
-    struct Cause {
-        Kind kind = Kind::Unknown;
-        QStringList sources; // names of the sources
-        QStringList interfaces; // network interfaces, for Kind::Network
-    };
-
-    void snapshot();
-    Cause cause() const;
-
-private:
-    QHash<QString, quint64> m_counts; // wakeup source directory -> event_count
+    static QStringList interfaces(const QStringList &devices);
 };
 
 // Client of the system part (lull-system): the first packets that reached a socket after a resume, with the cgroup

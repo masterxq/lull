@@ -73,8 +73,9 @@ of any window, and the display stays off.
   the longer time (30 s). Take the inhibition within those 5 s.
 - The same holds for work you start on every resume (for example a fetch after `PrepareForSleep(false)`): prefer a
   lull window for periodic work. A frozen application sees `PrepareForSleep(false)` only when it is thawed.
-- Show the user what matters with a notification; turning the display on is up to the user or to a call. A
-  notification sound that is still playing keeps the phone awake until it ends.
+- Show the user what matters with a notification; turning the display on is up to the user or to a call. Play a
+  notification sound through the sound server; whether a playing stream keeps the phone awake is up to the system
+  (a service that holds a sleep inhibitor while playback runs).
 
 ## Interval
 

@@ -216,31 +216,6 @@ WifiRadio::Wowlan WifiRadio::wowlan(const QString &interface)
     return NetlinkSocket::has(attrs, NL80211_ATTR_WOWLAN_TRIGGERS) ? Wowlan::On : Wowlan::Off;
 }
 
-std::optional<bool> WifiRadio::displayOn()
-{
-    const QDir drm(root() + u"/sys/class/drm"_s);
-    bool connected = false;
-    const QStringList entries = drm.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
-    for (const QString &entry : entries) {
-        // connectors are named card<n>-<type>-<n>
-        if (!entry.startsWith(u"card"_s) || !entry.contains(u'-')) {
-            continue;
-        }
-        const QString path = drm.filePath(entry);
-        if (readLine(path + u"/status"_s) != u"connected"_s) {
-            continue;
-        }
-        connected = true;
-        if (readLine(path + u"/enabled"_s) == u"enabled"_s && readLine(path + u"/dpms"_s) == u"On"_s) {
-            return true;
-        }
-    }
-    if (!connected) {
-        return std::nullopt;
-    }
-    return false;
-}
-
 bool WifiRadio::writeEvent(uint index, bool soft)
 {
     const QByteArray device = (root() + u"/dev/rfkill"_s).toLocal8Bit();

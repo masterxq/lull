@@ -24,8 +24,7 @@ trap cleanup EXIT INT TERM
 T0=$(date +%s.%N)
 stamp() { echo "$(date +%s.%N) $T0" | awk '{ printf "%8.3f", $1 - $2 }'; }
 R=$LULL_TEST_ROOT
-mkdir -p "$R/wowlan" "$R/dev" "$R/sys/class/rfkill/rfkill0" "$R/sys/class/net/wlan0/phy80211" \
-	"$R/sys/class/drm/card0-DSI-1" "$XDG_STATE_HOME"
+mkdir -p "$R/wowlan" "$R/dev" "$R/sys/class/rfkill/rfkill0" "$R/sys/class/net/wlan0/phy80211" "$XDG_STATE_HOME"
 : > "$R/dev/rfkill"
 echo off > "$R/wowlan/wlan0"
 printf '0\n' > "$R/sys/class/rfkill/rfkill0/index"
@@ -33,16 +32,12 @@ printf 'phy0\n' > "$R/sys/class/rfkill/rfkill0/name"
 printf 'wlan\n' > "$R/sys/class/rfkill/rfkill0/type"
 printf '0\n' > "$R/sys/class/rfkill/rfkill0/soft"
 ln -s ../../../rfkill/rfkill0 "$R/sys/class/net/wlan0/phy80211/rfkill0"
-printf 'connected\n' > "$R/sys/class/drm/card0-DSI-1/status"
+# the wake state of the (fake) power manager
 display() {
-	if [ "$1" = on ]; then
-		printf 'enabled\n' > "$R/sys/class/drm/card0-DSI-1/enabled"; printf 'On\n' > "$R/sys/class/drm/card0-DSI-1/dpms"
-	else
-		printf 'disabled\n' > "$R/sys/class/drm/card0-DSI-1/enabled"; printf 'Off\n' > "$R/sys/class/drm/card0-DSI-1/dpms"
-	fi
+	gdbus call --session -d org.kde.Solid.PowerManagement -o /org/kde/Solid/PowerManagement \
+		-m io.github.masterxq.LullTest.Display "$([ "$1" = on ] && echo true || echo false)" >/dev/null
 	echo "$(stamp) test: display $1"
 }
-display off >/dev/null
 cat > "$LULL_CONF" <<EOF
 [windows]
 min-period=10

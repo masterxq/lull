@@ -54,8 +54,11 @@ services of the session and are never frozen, nor is anything outside the sessio
   the phone sleep again at once. Allowed applications and services that receive further packets while lulld holds
   the wakeup up (on any interface) get their time as well.
 - **Done** without registration means: the unit used no CPU for `idle` seconds, holds no sleep inhibitor and left
-  no unread data on the socket of the packet; at most `busy-limit` seconds. Before the phone sleeps again lulld also
-  waits for an open playback stream of a sound card (notification sound), at most 8 s.
+  no unread data on the socket of the packet; at most `busy-limit` seconds. A notification sound that is still
+  playing is up to the system: a service that holds a sleep inhibitor while a playback stream runs keeps the phone
+  awake until it ends.
+- **Display state**: lulld follows the wake state of the power manager (`Awake`, `Dark`, `Suspending`, see below).
+  Without it nothing is frozen and Wi-Fi is not blocked; windows work as before.
 
 ## System part
 
@@ -158,10 +161,10 @@ stays and lulld releases the inhibitor at once.
   This window does not count as a run of the interval. Then lulld releases the inhibitor.
 - **Wi-Fi off while dark**: lulld also soft-blocks the radio of such an interface (rfkill) before the sleep, so
   that wakeups that leave the display off (windows, incoming data, calls before the display comes on) neither
-  reconnect nor scan; applications get mobile data there. The block goes away as soon as a display is on again
-  (state of the DRM connectors, checked every 0.5 s while awake), when lulld exits and, after a crash, when it
-  starts again. It needs write access to `/dev/rfkill` (systemd grants it to the user of the active seat) and a
-  connected DRM connector; `off-while-dark=false` in section `[wifi]` turns it off. A Wi-Fi connection that wake-on-WLAN
+  reconnect nor scan; applications get mobile data there. The block goes away as soon as the power manager reports
+  the state `Awake` (display on), when lulld exits and, after a crash, when it starts again. It needs write access to
+  `/dev/rfkill` (systemd grants it to the user of the active seat) and the wake state of the power manager;
+  `off-while-dark=false` in section `[wifi]` turns it off. A Wi-Fi connection that wake-on-WLAN
   keeps in the sleep is not touched; if it is lost during the sleep, NetworkManager reconnects as usual.
 
 ## Power management backend
@@ -172,9 +175,14 @@ lulld uses PowerDevil (Plasma):
   `org.kde.PowerManagement.wakeupCallback` on `/io/github/masterxq/Lull1/wakeup`. The device must report RTC
   wakeups as `timer` wakeups so that PowerDevil leaves the display off.
 - `org.kde.Solid.PowerManagement.wakeupHandled()` at the end of a dark wakeup lull decides on (its own windows, and
-  wakeups by the network with the system part); PowerDevil then suspends unless the user woke the phone, a call
-  woke it or a suspend inhibition is held (then when the last one is released). Without that method (unpatched
-  PowerDevil) the phone sleeps again after PowerDevil's idle time.
+  wakeups by the network with the system part): it ends lull's part of the wakeup (the network, its own scheduled
+  wakeup); PowerDevil then suspends once the other consumers of the wakeup are done and no suspend inhibition is
+  held. Without that method (unpatched PowerDevil) the phone sleeps again after PowerDevil's idle time.
+- `org.kde.Solid.PowerManagement.WakeState` (properties `State`, `Sequence`, `LastWakeup`, signal
+  `PropertiesChanged`): whether the display is on (`Awake`), off (`Dark`) or the system suspends; after a resume
+  lulld starts its handling of the wakeup once the state after the suspend is reported. `LastWakeup` names the
+  kind of the wakeup and the devices of the wakeup sources, from which lulld takes the network interfaces of a
+  wakeup by the network. Without this interface lulld freezes nothing and does not block Wi-Fi.
 - logind `PrepareForSleep` to notice resumes for early windows and to act before the suspend (delay inhibitor), a
   block inhibitor while an application handles data that woke the phone, `ListInhibitors` for the inhibitors of
   applications, NetworkManager for the connections and the connectivity check (permission `network-control`,

@@ -9,7 +9,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core DBus)
 include(GNUInstallDirs)
 
 add_executable(lulld src/main.cpp src/scheduler.cpp src/scheduler.h src/network.cpp src/network.h src/wifi.cpp src/wifi.h
-               src/apps.cpp src/apps.h src/wakes.cpp src/wakes.h src/wakeentry.h src/work.cpp src/work.h)
+               src/apps.cpp src/apps.h src/powerstate.cpp src/powerstate.h src/wakes.cpp src/wakes.h src/wakeentry.h src/work.cpp src/work.h)
 target_link_libraries(lulld PRIVATE Qt6::Core Qt6::DBus)
 target_compile_definitions(lulld PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_KEYWORDS)
 install(TARGETS lulld DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})

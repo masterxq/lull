@@ -33,10 +33,6 @@ public:
     // called regularly with the units that hold a block inhibitor for sleep
     void poll(const QSet<QString> &inhibitors);
 
-    // a playback stream of a sound card is open (notification sounds); stays so for the suspend timeout of the
-    // sound server after the end
-    static bool soundPlaying();
-
 Q_SIGNALS:
     void finished(const QString &reason);
 

@@ -13,6 +13,7 @@
 
 #include "apps.h"
 #include "network.h"
+#include "powerstate.h"
 #include "wakes.h"
 #include "wifi.h"
 #include "work.h"
@@ -158,8 +159,11 @@ private:
     void releaseSleepLock();
     void beforeSleep();
     void afterWifiDown(bool down);
-    void checkDisplay();
-    void updateDisplayTimer();
+    void onPowerState();
+    void awake();
+    void resumed();
+    void startWakeWhenKnown();
+    bool freezing() const;
     void finishBeforeSleep();
     void freezeBeforeSleep();
     void startWake();
@@ -217,14 +221,22 @@ private:
     QElapsedTimer m_clock;
     // logind InhibitDelayMaxUSec (milliseconds)
     qint64 m_inhibitDelayMaxMs = 5000;
-    // while the radio is blocked and the system is awake: wait for the display to come on
-    QTimer m_displayTimer;
+
+    // the wake state of the power manager
+    PowerState m_power;
+    // between PrepareForSleep(true) and the resume
+    bool m_asleep = false;
+    // resumed, the wakeup starts once the power manager says what it is
+    bool m_wakePending = false;
+    // sequence number of the wake state before the suspend
+    quint64 m_sleepSequence = 0;
+    // longest wait for the wake state after the resume
+    QTimer m_stateTimer;
 
     // resume seen, waiting whether it was our own wakeup before an early window
     QTimer m_resumeTimer;
 
     Apps m_apps;
-    WakeSources m_sources;
     PacketReports m_packets;
     WakeLog *m_log;
     Wake m_wake;
@@ -242,9 +254,6 @@ private:
     QSet<QString> m_thawedForWake;
     QTimer m_workTimer;
     QTimer m_freezeRetry;
-    // waiting for a notification sound to end, since (monotonic ms)
-    qint64 m_soundSince = -1;
-    QTimer m_soundTimer;
 };
 
 // object PowerDevil calls back on (org.kde.PowerManagement.wakeupCallback)
