@@ -5,8 +5,7 @@
 
 #include <optional>
 
-// Kernel side of Wi-Fi and display: wake-on-WLAN configuration (nl80211), radio switch (rfkill), display state
-// (DRM connectors).
+// Kernel side of Wi-Fi: wake-on-WLAN configuration (nl80211) and radio switch (rfkill).
 class WifiRadio
 {
 public:
