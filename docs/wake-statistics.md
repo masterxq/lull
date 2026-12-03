@@ -8,10 +8,11 @@ be traced to its cause.
 For every wakeup lulld keeps one record: time, kind, source, application, time awake and what ended it. Three inputs
 fill it:
 
-- **Kernel wakeup sources**: which device woke the system, from the event counters in `/sys/class/wakeup` before the
-  suspend and after the resume. A source on a network device, or on the parent device of network devices without
-  sources of their own (a Wi-Fi chip), is a wakeup by the network; a real-time clock is a timer; a window is a timer
-  wakeup that lull itself asked for.
+- **Wakeup sources**: which device woke the system, as the power manager reports it with its wake state
+  (`LastWakeup` of `org.kde.Solid.PowerManagement.WakeState`: the kinds and the devices of the wakeup sources). A
+  source on a network device, or on the parent device of network devices without sources of their own (a Wi-Fi
+  chip), is a wakeup by that interface; a timer wakeup is a timer, one that lull itself asked for a window. Without
+  the wake state lull records no source.
 - **Packet ingress**: for a wakeup by the network, the system part (`lull-system`) notes the first packet delivered to
   a socket after the resume with a BPF program at the ingress of the root cgroup (`cgroup_skb/ingress`). The cgroup of
   that socket names the application, since every application runs in its own systemd unit. This works for TCP and UDP
