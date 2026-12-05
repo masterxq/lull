@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The Debian package for arm64, built by debian/build.sh on every push to
 # main and on request (Actions, "Run workflow"). A build of main is published
-# to the APT registry codeberg.org/moblix (suite testing) by the reusable
+# to the APT registry codeberg.org/tuxling (suite testing) by the reusable
 # workflow of masterxq/pocket-debs, which also removes the previous version
 # there; builds of other branches only leave the artifact. Needs the secret
 # CODEBERG_TOKEN.
