@@ -12,9 +12,11 @@
 #   Sleep(b)                      emit PrepareForSleep, the wake state of PowerDevil follows: Suspending, then
 #                                 Dark after Wake, else Awake
 #   Wake(s source)                the next resume is a wakeup by rtc or wifi (its device below LULL_TEST_ROOT)
+#   StateDelay(u ms)              the wake state after the next resume comes ms after PrepareForSleep(false)
 #   Display(b on)                 the wake state becomes Awake or Dark
 #   Hold(s mode, u pid, u ms)     a sleep inhibitor (delay|block) held by pid for ms
 #   Packet(s if, s cgroup)        lull-system reports a packet (TCP, local port 5000, remote port 443)
+#   OldPacket(s if, s cgroup)     the same for a packet received 10 s ago (a late report of an earlier wakeup)
 #   OnThaw(s unit, u pid, u ms)   when the unit is thawed, pid takes a block inhibitor for ms
 import os, time
 import dbus, dbus.service, dbus.lowlevel
@@ -36,6 +38,7 @@ class Logind(dbus.service.Object):
         self.inhibitors = {}  # id -> (what, who, why, mode, uid, pid)
         self.next = 0
         self.on_thaw = {}
+        self.state_delay = 0
 
     def add(self, what, who, why, mode, pid):
         self.next += 1
@@ -81,11 +84,19 @@ class Logind(dbus.service.Object):
             self.PrepareForSleep(sleeping)
         else:
             self.PrepareForSleep(sleeping)
-            pd.resume()
+            delay, self.state_delay = self.state_delay, 0
+            if delay:
+                GLib.timeout_add(delay, lambda: pd.resume() and False)
+            else:
+                pd.resume()
 
     @dbus.service.method("io.github.masterxq.LullTest", in_signature="s")
     def Wake(self, source):
         pd.next_wakeup = str(source)
+
+    @dbus.service.method("io.github.masterxq.LullTest", in_signature="u")
+    def StateDelay(self, ms):
+        self.state_delay = int(ms)
 
     @dbus.service.method("io.github.masterxq.LullTest", in_signature="b")
     def Display(self, on):
@@ -108,6 +119,10 @@ class Logind(dbus.service.Object):
     @dbus.service.method("io.github.masterxq.LullTest", in_signature="ss")
     def Packet(self, interface, cgroup):
         lull_system.report(str(interface), str(cgroup))
+
+    @dbus.service.method("io.github.masterxq.LullTest", in_signature="ss")
+    def OldPacket(self, interface, cgroup):
+        lull_system.report(str(interface), str(cgroup), age=10)
 
     @dbus.service.method("io.github.masterxq.LullTest", in_signature="suu")
     def OnThaw(self, unit, pid, ms):
@@ -151,13 +166,13 @@ class LullSystem(dbus.service.Object):
         log(f"lull-system: watcher {sender}")
         self.watchers.append(sender)
 
-    def report(self, interface, cgroup):
-        log(f"lull-system: packet on {interface} for {cgroup}")
+    def report(self, interface, cgroup, age=0):
+        log(f"lull-system: packet on {interface} for {cgroup}" + (f" received {age} s ago" if age else ""))
         for watcher in self.watchers:
             msg = dbus.lowlevel.SignalMessage("/io/github/masterxq/Lull1/System", "io.github.masterxq.Lull1.System", "Packet")
             msg.set_destination(watcher)
             msg.append(interface, cgroup, dbus.UInt32(2), dbus.UInt32(6), dbus.UInt16(5000), dbus.UInt16(443),
-                       dbus.UInt64(int(time.monotonic() * 1e6)), signature="ssuuqqt")
+                       dbus.UInt64(int((time.monotonic() - age) * 1e6)), signature="ssuuqqt")
             self.bus.send_message(msg)
 
 

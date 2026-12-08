@@ -3,7 +3,7 @@
 # PC test of freezing, packet attribution, windows of allowed applications and the wake statistics of lulld with
 # fake services (no root, nothing real is frozen):
 #   tests/apps-test.sh <build directory>
-# Runs about 50 s and prints the log of all parts with times; the lines starting with "check:" say what to look
+# Runs about 60 s and prints the log of all parts with times; the lines starting with "check:" say what to look
 # for at that point.
 set -eu
 export LC_ALL=C.UTF-8
@@ -152,6 +152,30 @@ sleep 0.2
 call Packet "'wlan0'" "'$(cg app-org.example.daemon@autostart.service)'"
 sleep 0.2
 call Packet "'wlan0'" "'$(cg app-org.example.Messenger@autostart.service)'"
+sleep 1.5
+call Sleep true
+sleep 1
+say "resume with the display on: window 2 (~25 s after start) runs while awake"
+call Sleep false
+sleep 3.5
+display off
+call Sleep true
+sleep 1
+wake wifi
+call StateDelay "uint32 300"
+say "wakeup by Wi-Fi, packet for Messenger 0.05 s after the resume, wake state 0.3 s after it: the packet counts, Messenger thawed, wakeupHandled after Messenger is done"
+call Sleep false
+sleep 0.05
+call Packet "'wlan0'" "'$(cg app-org.example.Messenger@autostart.service)'"
+sleep 1.5
+call Sleep true
+sleep 1
+wake wifi
+call StateDelay "uint32 300"
+say "wakeup by Wi-Fi, late report of a packet from before the suspend, wake state 0.3 s after the resume: ignored, Messenger stays frozen, wakeupHandled after packet-wait 1 s"
+call Sleep false
+sleep 0.05
+call OldPacket "'wlan0'" "'$(cg app-org.example.Messenger@autostart.service)'"
 sleep 1.5
 call Sleep true
 sleep 1

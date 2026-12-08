@@ -13,6 +13,8 @@
 #include <QSettings>
 
 #include <algorithm>
+#include <ctime>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -54,6 +56,13 @@ constexpr int StateWaitMs = 3000;
 constexpr int WorkPollMs = 250;
 // a holder of a delay inhibitor is frozen once it released it, checked this often before the suspend
 constexpr int FreezeRetryMs = 100;
+
+quint64 monotonicUs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return quint64(ts.tv_sec) * 1000000 + quint64(ts.tv_nsec) / 1000;
+}
 
 qint64 now()
 {
@@ -917,6 +926,7 @@ void Scheduler::startWake()
 {
     const bool own = m_ownWakeupPending || (m_windowOpen && m_windowOwnWakeup);
     m_ownWakeupPending = false;
+    const QList<PacketReports::Packet> early = std::exchange(m_earlyPackets, {});
     m_wake = Wake();
     m_wake.active = true;
     m_wake.clock.start();
@@ -976,6 +986,10 @@ void Scheduler::startWake()
             m_log->current()->outcome = u"power manager"_s;
         }
     }
+    // the packet that woke the system usually reached its socket before the wake state was known
+    for (const PacketReports::Packet &packet : early) {
+        onPacket(packet);
+    }
     // an own window may be over already
     tryFinishWake();
 }
@@ -1005,7 +1019,18 @@ void Scheduler::endWake()
 // to read the data.
 void Scheduler::onPacket(const PacketReports::Packet &packet)
 {
-    if (!m_wake.active || !m_wake.managed) {
+    // a report of the wakeup before the last suspend that came late
+    if (packet.timeUs < m_sleepUs) {
+        return;
+    }
+    if (!m_wake.active) {
+        // resumed, the wakeup starts once the wake state is known
+        if (m_wakePending) {
+            m_earlyPackets << packet;
+        }
+        return;
+    }
+    if (!m_wake.managed) {
         return;
     }
     if (!m_wake.waitingForPacket) {
@@ -1195,6 +1220,8 @@ void Scheduler::onPrepareForSleep(bool sleeping)
         m_freezeRetry.stop();
         m_stateTimer.stop();
         m_wakePending = false;
+        m_earlyPackets.clear();
+        m_sleepUs = monotonicUs();
         m_asleep = true;
         m_sleepSequence = m_power.sequence();
         m_preparingSleep = true;

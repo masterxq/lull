@@ -248,6 +248,11 @@ private:
     QDBusUnixFileDescriptor m_wakeLock;
     quint64 m_wakeLockRequest = 0;
     QTimer m_packetTimer;
+    // packets reported after the resume but before the wakeup started (the wake state of the power manager comes
+    // later than the first report of lull-system)
+    QList<PacketReports::Packet> m_earlyPackets;
+    // CLOCK_MONOTONIC (microseconds) at the last PrepareForSleep(true): a packet recorded before is from an earlier wakeup
+    quint64 m_sleepUs = 0;
     // applications lull waits for, by unit; the registration if it runs in a window
     QHash<AppWork *, Registration *> m_work;
     // units thawed in this wakeup (for a packet, a window), not frozen again before the next suspend
