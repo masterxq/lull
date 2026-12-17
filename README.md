@@ -153,7 +153,8 @@ implements.
 - Properties `Features`, `Tick` and `NextWindow` on `/io/github/masterxq/Lull1` (interface `Windows`); `List()`
   and `Trigger(s app, s reason)` for tools.
 
-Applications in Qt use the client library in [client/](client) instead of the D-Bus calls; it also covers systems
+Applications in Qt use the client library in [client/](client) (package `lull-dev`: `find_package(LullClient)`,
+target `Lull::Client`) instead of the D-Bus calls; it also covers systems
 without lull and a restart of the service. How an application should behave around sleep and runs, with an
 example: [docs/apps.md](docs/apps.md).
 

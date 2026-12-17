@@ -1,0 +1,3 @@
+usr/include
+usr/lib/*/liblullclient.a
+usr/lib/*/cmake

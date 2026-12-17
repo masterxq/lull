@@ -6,8 +6,9 @@ itself is described in the [README](../README.md#interface) and in
 
 ## The client library
 
-For Qt there is a small library in [client/](../client) (`Lull::Client`, a static library with one header; add the
-directory to your build with `add_subdirectory` or `FetchContent` and link `lullclient`). It registers, follows what
+For Qt there is a small library in [client/](../client) (`Lull::Client`, a static library with one header): with
+the package `lull-dev` installed, `find_package(LullClient)` and link `Lull::Client`; or add the directory to your
+build with `add_subdirectory` or `FetchContent`. It registers, follows what
 was granted, registers again when the service restarts and, where there is no lull, drives the same signal from a
 timer of its own, so that your application has one code path:
 

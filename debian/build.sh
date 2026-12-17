@@ -53,7 +53,7 @@ apt-get build-dep -y --arch-only --no-install-recommends ./ >> /tmp/apt.log 2>&1
 export DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=$(nproc)"
 dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || { cp /b/build.log /out/failed_build.log; tail -80 /b/build.log; exit 1; }
 cd /b
-cp lull_$V*.deb lull_$V.dsc lull_$V.tar.* lull_$V*.buildinfo /out/
+cp lull_$V*.deb lull-dev_$V*.deb lull_$V.dsc lull_$V.tar.* lull_$V*.buildinfo /out/
 cp build.log /out/lull_${V}_build.log'
 
 cd "$OUT"
@@ -63,7 +63,10 @@ dpkg-deb -c "$deb" > "$W/contents"
 grep -q '/usr/libexec/lulld$' "$W/contents" || fail "$deb: no lulld"
 grep -q '/usr/libexec/lull-system$' "$W/contents" || fail "$deb: no lull-system"
 grep -q '/usr/lib/systemd/system/lull-system.service$' "$W/contents" || fail "$deb: no lull-system.service"
-sha256sum -- lull_"$V"* > SHA256SUMS."$V"
+dev=lull-dev_${V}_$ARCH.deb
+[ -f "$dev" ] || fail "no $dev"
+dpkg-deb -c "$dev" | grep -q '/lullclient.h$' || fail "$dev: no lullclient.h"
+sha256sum -- lull_"$V"* lull-dev_"$V"* > SHA256SUMS."$V"
 cp SHA256SUMS."$V" SHA256SUMS
 echo "version=$V" > VERSION
 cat SHA256SUMS

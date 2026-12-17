@@ -18,3 +18,12 @@ Description: keeps apps quiet in the background and while the phone sleeps
  those on the allow list when it is their turn. The system service lull-system
  tells which application received the data that woke the phone (BPF), lullctl
  shows the wake statistics.
+
+Package: lull-dev
+Architecture: any
+Section: libdevel
+Depends: ${misc:Depends}, qt6-base-dev
+Description: client library of lull for Qt applications
+ A static library with one header (Lull::Client) for applications that do
+ background work: it registers with lull, follows what was granted and, on
+ systems without lull, drives the same signal from a timer.
