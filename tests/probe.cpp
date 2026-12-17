@@ -10,6 +10,7 @@
 //     -c <n>        exit in the n-th run without answering
 //     -e <s>        ask for more time once per slow run: <s> seconds
 //     -a <s>        a run at an exact time, <s> seconds from now
+//     -u            set the interval only after the client was created
 //     -l <name>     label
 // Prints one line per event with the wall clock time.
 #include "../client/lullclient.h"
@@ -38,6 +39,7 @@ int main(int argc, char **argv)
     QStringList args = app.arguments().mid(1);
     Lull::Options options;
     int workMs = 300, slowEvery = 0, slowMs = 0, hangEvery = 0, crashAt = 0, extendS = 0, exactS = 0;
+    bool late = false;
     while (!args.isEmpty()) {
         const QString arg = args.takeFirst();
         if (arg == u"-n"_s) {
@@ -62,6 +64,8 @@ int main(int argc, char **argv)
             extendS = args.takeFirst().toInt();
         } else if (arg == u"-a"_s && !args.isEmpty()) {
             exactS = args.takeFirst().toInt();
+        } else if (arg == u"-u"_s) {
+            late = true;
         } else if (arg == u"-l"_s && !args.isEmpty()) {
             label = args.takeFirst();
         } else {
@@ -70,7 +74,16 @@ int main(int argc, char **argv)
     }
     options.name = label;
     options.workMs = uint(workMs);
+    // -u: the interval is set right after the start, while the registration is still on its way
+    const quint64 interval = options.intervalS;
+    if (late) {
+        options.intervalS = 0;
+    }
     Lull::Client client(options);
+    if (late) {
+        options.intervalS = interval;
+        client.setOptions(options);
+    }
     int runs = 0;
     qint64 last = 0;
     QObject::connect(&client, &Lull::Client::managedChanged, &app, [&client] {

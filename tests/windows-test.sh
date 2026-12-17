@@ -142,10 +142,10 @@ unit Dialer > /dev/null
 echo "--- what is granted"
 mark
 app Messenger -N -p 6
-app Mail -N 4
+app Mail -N -u 4
 app Slow -x 1 4
 expect 5 "an interval is rounded down to the grid (6 s asked, 4 s tick)" 'Messenger: .*grant interval 4 s packets 1'
-expect 5 "without an entry in the allow list: the large window" 'Mail: .*grant interval 12 s packets 0'
+expect 5 "without an entry in the allow list: the large window (options set while registering)" 'Mail: .*grant interval 12 s packets 0'
 expect 5 "a listed application gets what it asks for" 'Slow: .*grant interval 4 s'
 
 echo "--- runs on the grid, runs that take too long"

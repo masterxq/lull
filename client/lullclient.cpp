@@ -87,10 +87,11 @@ quint64 Client::intervalS() const
 void Client::registerNow()
 {
     auto msg = QDBusMessage::createMethodCall(Service, ManagerPath, WindowsInterface, u"Register"_s);
-    msg << optionMap();
+    const QVariantMap sent = optionMap();
+    msg << sent;
     const quint64 request = ++m_registering;
     auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, request](QDBusPendingCallWatcher *watcher) {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, request, sent](QDBusPendingCallWatcher *watcher) {
         watcher->deleteLater();
         const QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         if (request != m_registering) {
@@ -105,6 +106,12 @@ void Client::registerNow()
         m_bus.connect(Service, m_path, PropertiesInterface, u"PropertiesChanged"_s, this,
                       SLOT(onPropertiesChanged(QString, QVariantMap, QStringList)));
         qCInfo(lcLullClient).noquote() << "registered with lull at" << m_path;
+        // options set while the registration was on its way
+        if (optionMap() != sent) {
+            auto update = QDBusMessage::createMethodCall(Service, m_path, RegistrationInterface, u"Update"_s);
+            update << optionMap();
+            m_bus.call(update, QDBus::NoBlock);
+        }
         // exact times set before, or lost with a restart of the service
         for (auto it = m_exact.begin(); it != m_exact.end(); ++it) {
             delete it->timer;
