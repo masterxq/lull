@@ -45,3 +45,5 @@ add_executable(lull-plan-test tests/plan-test.cpp src/plan.h)
 target_link_libraries(lull-plan-test PRIVATE Qt6::Core)
 enable_testing()
 add_test(NAME plan COMMAND lull-plan-test)
+add_test(NAME conf COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/conf-test.sh ${CMAKE_CURRENT_SOURCE_DIR}/data/lull.conf
+                           ${CMAKE_CURRENT_SOURCE_DIR}/src/scheduler.cpp)

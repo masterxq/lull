@@ -161,7 +161,8 @@ example: [docs/apps.md](docs/apps.md).
 `lullctl grants` lists the registrations with what they asked for and got, their last run in time and their
 overruns; `lullctl run <app>` sends an application a run at once.
 
-Tests: `lull-plan-test` runs the grid over simulated days; `tests/windows-test.sh <build directory>` runs lulld
+Tests: `lull-plan-test` runs the grid over simulated days and `tests/conf-test.sh` checks the shipped
+configuration (both through `ctest`); `tests/windows-test.sh <build directory>` runs lulld
 with the test application `lull-probe` (on the client library, with faults that can be switched on) against fake
 logind, NetworkManager, systemd and PowerDevil on private buses and checks itself; `tests/net-test.sh` and
 `tests/apps-test.sh` print annotated logs for the handling of Wi-Fi around the sleep and of packets.
