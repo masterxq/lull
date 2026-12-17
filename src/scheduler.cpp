@@ -373,6 +373,24 @@ bool Scheduler::start()
 
 void Scheduler::stop()
 {
+    // Wakeups left at the power manager would still wake the system, and nobody would end those wakeups early.
+    QList<uint> cookies;
+    if (m_cookie) {
+        cookies << m_cookie;
+    }
+    for (const Registration *registration : std::as_const(m_registrations)) {
+        for (const Registration::Exact &exact : registration->exact) {
+            if (exact.cookie) {
+                cookies << exact.cookie;
+            }
+        }
+    }
+    for (uint cookie : std::as_const(cookies)) {
+        auto clear = QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"clearWakeup"_s);
+        clear << int(cookie);
+        m_session.call(clear, QDBus::Block, 1000);
+    }
+    m_cookie = 0;
     m_apps.thawAll(true);
     if (m_radio.blocked()) {
         qCInfo(lcWindow) << "Wi-Fi radio on again";

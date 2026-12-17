@@ -290,6 +290,7 @@ class PowerDevil(dbus.service.Object):
         t = self.timers.pop(int(c), None)
         if t:
             GLib.source_remove(t)
+            log(f"pd: clear {c}")
 
     @dbus.service.method("org.kde.Solid.PowerManagement")
     def wakeupHandled(self):

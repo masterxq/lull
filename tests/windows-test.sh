@@ -279,6 +279,7 @@ echo "--- without lulld the application runs on its own timer"
 mark
 kill "$LULLD"
 expect 3 "lulld thaws everything when it exits" 'lulld: .*thawing|Messenger: .*not registered'
+expect 3 "and takes its wakeup back from the power manager" 'fake: pd: clear [0-9]+'
 expect 8 "fallback run after the interval asked for" 'Messenger: .*run [0-9]+ window \(fallback\)'
 
 echo "$(stamp) test: end" >> "$LOG"
