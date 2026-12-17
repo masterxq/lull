@@ -113,8 +113,8 @@ by data, a call or the user), runs that are overdue or due soon happen then inst
 - A run at a tick has a short budget (3 s by default), one in a large window a longer one (15 s). An application
   can ask for more time in a run (`Extend`), up to the budget of a large window.
 - **Runs that take too long**: a run without `Done` in its time is cut off, and the interval of the application
-  grows by one step; every run that ends in time takes a step back. The application never loses the large window,
-  and everything is reset when the display comes on. An application that misbehaves cannot keep the phone awake,
+  grows by one step. A step is taken back by a run that ends in time once 15 minutes have passed without another
+  long run. The application never loses the large window, and everything is reset when the display comes on. An application that misbehaves cannot keep the phone awake,
   and an application that is slow for a while (a bad network) is not shut out.
 - **Missed wakeups**: when a tick was missed (the system did not wake, or suspended late), the runs are caught
   up in the next wakeup, whatever caused it.

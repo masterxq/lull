@@ -100,6 +100,8 @@ public:
     uint ticks = 0;
     // steps the interval is stretched by, see Plan::granted()
     uint stretch = 0;
+    // realtime (ms) of the last change of the stretch
+    qint64 stretchedAt = 0;
     // tick its last regular run covered (of the registration before the first run)
     qint64 lastRunTick = 0;
     // run it was sent Run for and has not answered yet, 0 if none

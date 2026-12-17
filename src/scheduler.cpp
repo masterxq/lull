@@ -1059,8 +1059,10 @@ uint Scheduler::extend(Registration *registration, uint run, uint ms)
     return granted;
 }
 
-// A run that takes longer than its time stretches the interval of the application by a step, one that ends in time
-// takes a step back: an application that is slow for a while runs less often, but never loses the large window.
+// A run that takes longer than its time stretches the interval of the application by a step. A step is taken back
+// by a run that ends in time once the time of a large window has passed without another long run: an application
+// that is slow now and then runs less often for a while, one that keeps being slow ends up in the large windows,
+// and none loses those.
 void Scheduler::runEnded(Registration *registration, bool inTime)
 {
     const bool solo = registration->solo;
@@ -1069,11 +1071,13 @@ void Scheduler::runEnded(Registration *registration, bool inTime)
     registration->solo = false;
     if (inTime) {
         registration->lastInTime = now();
-        if (registration->stretch) {
+        if (registration->stretch && now() - registration->stretchedAt >= qint64(m_config.grid.largeS()) * 1000) {
             --registration->stretch;
+            registration->stretchedAt = now();
         }
     } else if (registration->counted) {
         ++registration->overruns;
+        registration->stretchedAt = now();
         if (registration->ticks && registration->ticks < m_config.grid.largeEvery) {
             ++registration->stretch;
         }
@@ -1680,6 +1684,12 @@ void Scheduler::laterPacket(const PacketReports::Packet &packet)
         return;
     }
     if (packetRun(unit)) {
+        return;
+    }
+    // A service is never frozen and reads what arrives by itself. Only a wakeup by the network waits for it: there
+    // the data is what the system woke up for. In a wakeup for a window it would be held up at every tick by the
+    // background traffic of the network (name resolution, router advertisements).
+    if (m_wake.interfaces.isEmpty()) {
         return;
     }
     qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << unit.appId << "after"

@@ -152,15 +152,18 @@ echo "--- runs on the grid, runs that take too long"
 expect 14 "run at a tick, budget of a tick" 'Messenger: .*run [0-9]+ window budget 1500 network 1'
 expect 8 "no answer within the budget" 'lulld: .*Slow no answer after [0-9]+ ms'
 expect 2 "its interval is stretched to the large window" 'Slow: .*grant interval 12 s .*stretch 1'
+mark
 until_tick 0.5 large
 until_tick 0.5 large
 expect 1 "run in a large window with its budget" 'Mail: .*run [0-9]+ window budget 3000 network 1.* large'
 expect 1 "gap of the fast application is the tick" 'Messenger: .*gap 4 s'
 expect 1 "gap in the large windows" 'Mail: .*gap 12 s'
-absent "the stretched application keeps the large window, not more" 'Slow: .*gap 4 s'
-expect 1 "and it still runs there" 'Slow: .*run [0-9]+ window budget 3000'
+expect 1 "the stretched application still runs in the large windows" 'Slow: .*run [0-9]+ window budget 3000.* gap 12 s'
+n=$(count 'Slow: .*run [0-9]+ window')
+[ "$n" -le 3 ] && echo "ok      and only there ($n runs in two large windows)" || { echo "FAILED  and only there ($n runs)"; FAILED=1; }
+absent "the stretch stays while it keeps taking too long" 'Slow: .*grant interval 4 s'
 n=$(count 'lulld: .*window [0-9]+ \(')
-[ "$n" -ge 5 ] && [ "$n" -le 9 ] && echo "ok      one window per tick ($n in ~26 s)" || { echo "FAILED  one window per tick ($n)"; FAILED=1; }
+[ "$n" -ge 3 ] && [ "$n" -le 9 ] && echo "ok      one window per tick ($n in ~26 s)" || { echo "FAILED  one window per tick ($n)"; FAILED=1; }
 
 echo "--- lullctl"
 mark

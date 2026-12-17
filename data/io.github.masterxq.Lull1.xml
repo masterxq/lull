@@ -74,8 +74,8 @@
     <!--
       Grant: what the application gets. PropertiesChanged is sent to the owner when something but next-run changes.
         interval-s (u):      interval of its regular runs in seconds, 0 for none. It grows by a step when a run
-                             takes longer than its time and shrinks again with every run that ends in time; it
-                             never grows beyond the large window.
+                             takes longer than its time and shrinks again after the time of a large window
+                             without such a run; it never grows beyond the large window.
         next-run (t):        its next regular run, seconds since the epoch, 0 for none
         packets (b):         data for it may wake it (see the option packets)
         exact (b):           it may use ScheduleExact

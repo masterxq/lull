@@ -62,8 +62,8 @@ outcome; do not assume, read it:
 - A run has a budget: a few seconds at a tick, more in a large window (`budget-ms`, `budget-large-ms`). Ask for
   more with `extend` when you see that you need it, up to the budget of a large window.
 - A run without `done` in its time is cut off: the phone sleeps, you are frozen and go on in your next run. Your
-  interval then grows by one step, and shrinks by one step with every run that ends in time. A slow network costs
-  you a few minutes, not your place: you never lose the large window, and everything is reset when the display
+  interval then grows by one step, and shrinks by one step after 15 minutes without another long run. A slow
+  network costs you a few minutes, not your place: you never lose the large window, and everything is reset when the display
   comes on.
 - So: bound every network operation by the time you have left, and call `done` also when the work failed.
 
