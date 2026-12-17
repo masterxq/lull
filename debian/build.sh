@@ -65,7 +65,9 @@ grep -q '/usr/libexec/lull-system$' "$W/contents" || fail "$deb: no lull-system"
 grep -q '/usr/lib/systemd/system/lull-system.service$' "$W/contents" || fail "$deb: no lull-system.service"
 dev=lull-dev_${V}_$ARCH.deb
 [ -f "$dev" ] || fail "no $dev"
-dpkg-deb -c "$dev" | grep -q '/lullclient.h$' || fail "$dev: no lullclient.h"
+dpkg-deb -c "$dev" > "$W/contents-dev"
+grep -q '/lullclient.h$' "$W/contents-dev" || fail "$dev: no lullclient.h"
+grep -q '/cmake/LullClient/LullClientConfig.cmake$' "$W/contents-dev" || fail "$dev: no CMake package"
 sha256sum -- lull_"$V"* lull-dev_"$V"* > SHA256SUMS."$V"
 cp SHA256SUMS."$V" SHA256SUMS
 echo "version=$V" > VERSION
