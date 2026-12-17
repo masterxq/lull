@@ -22,11 +22,25 @@ class Apps : public QObject
     Q_OBJECT
 
 public:
+    // What an application may do while the display is off (section [allow] of the configuration)
     struct Allowed {
         // never frozen
         bool always = false;
-        // at least this often a window (seconds), 0 for none
+        // thawed for the packets that wake the system for it
+        bool packets = false;
+        // shortest interval between its runs (seconds), 0 for none of its own; an application that does not
+        // register gets a place in the large window at least this often
         uint interval = 0;
+        // may ask for runs at exact times
+        bool exact = false;
+        // may be started for a window when it is not running (reserved, not acted on yet)
+        bool start = false;
+        // what the application needs of the network when it does not register: "" (unknown), none, wanted, required
+        QString network;
+
+        // may run for data that woke the system
+        bool forPackets() const { return always || packets; }
+        static Allowed parse(const QString &value, bool *remove);
     };
 
     struct Unit {

@@ -1,3 +1,16 @@
+lull (0.2.0) unstable; urgency=medium
+
+  * Windows on a common grid: ticks of 60 s, a large window every 15 minutes; applications get the next shorter
+    step of the grid and share their wakeups.
+  * New interface with extensible options: Register(a{sv}), property Grant, Run with reason, Extend, exact times.
+  * The allow list gives rights per application (packets, interval, exact); the caller is identified by its unit.
+  * All frozen applications run in the large window (thaw-all).
+  * A run that takes too long stretches the interval instead of being repeated; missed runs are caught up.
+  * No connectivity check while the connections are unchanged.
+  * Client library for Qt applications (client/), lullctl grants and run.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Thu, 17 Dec 2026 20:00:00 +0100
+
 lull (0.1.1) unstable; urgency=medium
 
   * A packet reported before the wake state of the power manager decides the wakeup.

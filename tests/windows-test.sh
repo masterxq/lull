@@ -1,0 +1,283 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# PC test of the windows of lulld with fake services and the test application on the client library (no root,
+# nothing real is frozen): the grid, what is granted, runs that take too long, the large window with applications
+# that do not register, runs for packets and at exact times, missed wakeups, the network check, a restart of lulld.
+#   tests/windows-test.sh <build directory> [-v]
+# Checks itself: prints one line per check and exits with 1 if one failed; -v prints the log of all parts.
+# The grid is 4 s with a large window every 12 s, so that the run takes about 100 s.
+set -eu
+export LC_ALL=C.UTF-8
+if [ "${1:-}" != --inner ]; then
+	exec dbus-run-session -- "$0" --inner "$(cd "${1:?build directory}" && pwd)" "${2:-}"
+fi
+BUILD=$2
+VERBOSE=${3:-}
+TESTS=$(cd "$(dirname "$0")" && pwd)
+WORK=$(mktemp -d)
+LOG=$WORK/log
+: > "$LOG"
+export LULL_TEST_ROOT="$WORK/root" XDG_STATE_HOME="$WORK/state" LULL_CONF="$WORK/lull.conf" XDG_DATA_DIRS="$WORK/share" \
+	XDG_DATA_HOME="$WORK/home" LULL_USER_CGROUP=/user.slice/user-1000.slice/user@1000.service
+PIDS=""
+FAILED=0
+cleanup() {
+	for p in $PIDS; do kill "$p" 2>/dev/null || true; done
+	wait 2>/dev/null || true
+	[ -z "$VERBOSE" ] && [ "$FAILED" = 0 ] || cat "$LOG"
+	rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+T0=$(date +%s.%N)
+stamp() { echo "$(date +%s.%N) $T0" | awk '{ printf "%8.3f", $1 - $2 }'; }
+R=$LULL_TEST_ROOT
+APPS=$R/sys/fs/cgroup$LULL_USER_CGROUP/app.slice
+mkdir -p "$R/sys/class/wakeup" "$R/sys/class/net" "$R/sys/devices/platform/rtc/rtc/rtc0" \
+	"$R/sys/devices/platform/wifi/net/wlan0" "$R/proc/net" "$WORK/share/applications" "$XDG_STATE_HOME"
+for s in 0:rtc:rtc 1:wifi:wifi; do
+	IFS=: read -r n name dev <<< "$s"
+	mkdir -p "$R/sys/class/wakeup/wakeup$n"
+	echo "$name" > "$R/sys/class/wakeup/wakeup$n/name"
+	echo 0 > "$R/sys/class/wakeup/wakeup$n/event_count"
+	ln -s "../../../devices/platform/$dev" "$R/sys/class/wakeup/wakeup$n/device"
+done
+ln -s ../../devices/platform/wifi/net/wlan0 "$R/sys/class/net/wlan0"
+ln -s ../../../wifi "$R/sys/devices/platform/wifi/net/wlan0/device"
+printf '  sl  local_address rem_address   st tx_queue rx_queue\n' > "$R/proc/net/tcp"
+: > "$R/units"
+unit() { # <application id>: a running unit of it, prints its cgroup
+	local name="app-org.example.$1@autostart.service"
+	mkdir -p "$APPS/$name"
+	echo "usage_usec 1000" > "$APPS/$name/cpu.stat"
+	echo "$name" >> "$R/units"
+	printf '[Desktop Entry]\nType=Application\nName=%s\n' "$1" > "$WORK/share/applications/org.example.$1.desktop"
+	echo "$LULL_USER_CGROUP/app.slice/$name"
+}
+cat > "$LULL_CONF" <<CONF
+[windows]
+tick=4
+large-every=3
+budget-tick=1.5
+budget=3
+thaw-all-idle=0.6
+network-wait=3
+network-wait-tick=1
+early-share=0.25
+[apps]
+idle=0.6
+packet-wait=1
+[allow]
+org.example.Messenger=packets,interval=4
+org.example.Slow=interval=4
+org.example.Clock=exact
+org.example.Dialer=always
+CONF
+
+SYSBUS=$(dbus-daemon --session --fork --print-address=1 --print-pid=1 | {
+	read -r a; read -r p; echo "$a $p"; })
+export DBUS_SYSTEM_BUS_ADDRESS=${SYSBUS% *}
+PIDS="${SYSBUS#* }"
+call() {
+	gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 -m "io.github.masterxq.LullTest.$1" "${@:2}" >/dev/null
+}
+run() {
+	local name=$1; shift
+	"$@" > >(while IFS= read -r l; do echo "$(stamp) $name: $l" >> "$LOG"; done) 2>&1 &
+	LAST=$!
+	PIDS="$PIDS $LAST"
+}
+# an application: its unit, and the test application in it (the process writes its own cgroup before it starts)
+app() { # <id> <probe arguments>
+	local id=$1 cg; shift
+	cg=$(unit "$id")
+	run "$id" sh -c 'mkdir -p "$0/proc/$$" && echo "0::$1" > "$0/proc/$$/cgroup" && shift && exec "$@"' "$R" "$cg" \
+		"$BUILD/lull-probe" -l "$id" "$@"
+	eval "PID_$id=$LAST"
+}
+MARK=0
+mark() { MARK=$(wc -l < "$LOG"); }
+# expect <seconds> <what> <extended regex>: a line after the mark matches within the time
+expect() {
+	local end=$(( $(date +%s) + $1 )) what=$2 re=$3
+	while :; do
+		if tail -n +$((MARK + 1)) "$LOG" | grep -Eq -- "$re"; then
+			echo "ok      $what"
+			return 0
+		fi
+		[ "$(date +%s)" -lt "$end" ] || break
+		sleep 0.1
+	done
+	echo "FAILED  $what   (no line matches: $re)"
+	FAILED=1
+}
+# absent <what> <regex>: no line after the mark matches
+absent() {
+	if tail -n +$((MARK + 1)) "$LOG" | grep -Eq -- "$2"; then
+		echo "FAILED  $1   (a line matches: $2)"
+		FAILED=1
+	else
+		echo "ok      $1"
+	fi
+}
+count() { tail -n +$((MARK + 1)) "$LOG" | grep -Ec -- "$1" || true; }
+# sleeps until s seconds after the next tick of the grid (large: of the next large window)
+until_tick() { # <seconds after it> [large]
+	local step=4
+	[ "${2:-}" = large ] && step=12
+	sleep "$(echo "$(date +%s.%N) $step $1" | awk '{ print $2 - ($1 % $2) + $3 }')"
+}
+start_lulld() {
+	QT_LOGGING_RULES='lull.*.debug=true' run lulld "$BUILD/lulld"
+	LULLD=$LAST
+}
+
+run fake python3 -u "$TESTS/fake-desktop.py"
+expect 5 "fake services up" 'fake: ready'
+start_lulld
+expect 5 "lulld up" 'lulld: .*tick 4 s, large window every 12 s'
+unit Other > /dev/null
+unit Dialer > /dev/null
+
+echo "--- what is granted"
+mark
+app Messenger -N -p 6
+app Mail -N 4
+app Slow -x 1 4
+expect 5 "an interval is rounded down to the grid (6 s asked, 4 s tick)" 'Messenger: .*grant interval 4 s packets 1'
+expect 5 "without an entry in the allow list: the large window" 'Mail: .*grant interval 12 s packets 0'
+expect 5 "a listed application gets what it asks for" 'Slow: .*grant interval 4 s'
+
+echo "--- runs on the grid, runs that take too long"
+expect 14 "run at a tick, budget of a tick" 'Messenger: .*run [0-9]+ window budget 1500 network 1'
+expect 8 "no answer within the budget" 'lulld: .*Slow no answer after [0-9]+ ms'
+expect 2 "its interval is stretched to the large window" 'Slow: .*grant interval 12 s .*stretch 1'
+until_tick 0.5 large
+until_tick 0.5 large
+expect 1 "run in a large window with its budget" 'Mail: .*run [0-9]+ window budget 3000 network 1.* large'
+expect 1 "gap of the fast application is the tick" 'Messenger: .*gap 4 s'
+expect 1 "gap in the large windows" 'Mail: .*gap 12 s'
+absent "the stretched application keeps the large window, not more" 'Slow: .*gap 4 s'
+expect 1 "and it still runs there" 'Slow: .*run [0-9]+ window budget 3000'
+n=$(count 'lulld: .*window [0-9]+ \(')
+[ "$n" -ge 5 ] && [ "$n" -le 9 ] && echo "ok      one window per tick ($n in ~26 s)" || { echo "FAILED  one window per tick ($n)"; FAILED=1; }
+
+echo "--- lullctl"
+mark
+"$BUILD/lullctl" grants | sed "s/^/$(stamp) lullctl: /" >> "$LOG"
+expect 1 "grants lists the registrations" 'lullctl: org.example.Messenger .* 6 +4 +0 .*packets'
+expect 1 "grants shows overruns and the stretch" 'lullctl: org.example.Slow .* 4 +12 +1 .* [1-9][0-9]* '
+"$BUILD/lullctl" run org.example.Mail | sed "s/^/$(stamp) lullctl: /" >> "$LOG"
+expect 2 "lullctl run sends a run at once" 'Mail: .*run [0-9]+ test budget 3000'
+
+echo "--- sleep, large window: applications that do not register run until they are idle"
+kill "$PID_Slow"; sed -i '/Slow/d' "$R/units"
+until_tick 1.5 large
+mark
+call Sleep true
+expect 3 "applications frozen before the sleep" 'systemd: freeze app-org.example.Other'
+absent "an application that is always allowed is not frozen" 'freeze app-org.example.Dialer'
+until_tick 0.3
+call Wake rtc
+call Sleep false
+expect 3 "tick in the sleep: the registered application is thawed for its run" 'systemd: thaw app-org.example.Messenger'
+expect 3 "the wakeup ends when it is done" 'pd: wakeupHandled'
+absent "a tick does not thaw the others" 'thaw app-org.example.(Other|Mail)'
+call Sleep true
+mark
+until_tick 0.3 large
+call Wake rtc
+call Sleep false
+expect 3 "large window: the application without registration is thawed" 'systemd: thaw app-org.example.Other'
+expect 3 "and counts as done when idle" 'lulld: .*org.example.Other done after [0-9]+ ms \( idle \)'
+expect 3 "the wakeup ends after the large window" 'pd: wakeupHandled'
+
+echo "--- a packet for a registered application"
+until_tick 0.8
+call Sleep true
+sleep 0.7
+mark
+call Wake wifi
+call Sleep false
+sleep 0.2
+call Packet "'wlan0'" "'$LULL_USER_CGROUP/app.slice/app-org.example.Messenger@autostart.service'"
+expect 3 "run for the packet" 'Messenger: .*run [0-9]+ packet budget 3000'
+expect 3 "the wakeup ends when it is done" 'pd: wakeupHandled'
+
+echo "--- a wakeup that never came: the runs are caught up in the next wakeup"
+call Sleep true
+call Drop true
+until_tick 0.5
+until_tick 0.5
+mark
+call Wake wifi
+call Sleep false
+sleep 0.2
+call Packet "'wlan0'" "'$LULL_USER_CGROUP/app.slice/app-org.example.Other@autostart.service'"
+expect 3 "overdue run in a wakeup for something else" 'lulld: .*window [0-9]+ \( early'
+expect 3 "the application runs" 'Messenger: .*run [0-9]+ window'
+call Drop false
+call Sleep true
+expect 3 "frozen again for the next sleep" 'systemd: freeze app-org.example.Mail'
+mark
+call Sleep false
+expect 2 "resume with the display on: everything thawed" 'lulld: .*display on: applications thawed'
+call Display false
+
+echo "--- the network"
+until_tick 1.8
+mark
+until_tick 0.5
+absent "no check while the connection is the one confirmed before" 'network: connectivity check'
+call Net reconnect
+mark
+until_tick 1
+expect 2 "a new connection is checked before the run" 'network: connectivity check \(full\)'
+expect 2 "run with the network confirmed" 'Messenger: .*run [0-9]+ window budget [0-9]+ network 1 checked'
+call Net none
+call Net reconnect
+mark
+until_tick 2
+expect 2 "no answer of the check: run after the short wait, without network" 'Messenger: .*run [0-9]+ window budget [0-9]+ network 0'
+expect 1 "the wait at a tick is short" 'lulld: .*no reachable network after [13][0-9][0-9][0-9] ms'
+call Net full
+
+echo "--- an exact time"
+mark
+app Clock -a 3 0
+expect 3 "the right for exact times is granted" 'Clock: .*grant interval 0 s packets 0 exact 1'
+expect 7 "run at the exact time" 'Clock: .*run [0-9]+ exact budget 3000'
+mark
+app Thief -a 2 0
+expect 6 "without the right the time comes from a timer of the application" 'Thief: .*run [0-9]+ exact \(fallback\)'
+
+echo "--- an application that exits in its run"
+mark
+app Crash -c 1 4
+expect 8 "the application exits" 'Crash: .*exits in the run'
+expect 3 "its registration goes with it" 'lulld: .*unregistered org.example.Crash'
+sed -i '/Crash/d' "$R/units"
+
+echo "--- lulld restarts while applications are frozen"
+until_tick 1.8
+call Sleep true
+sleep 0.8
+mark
+kill -9 "$LULLD"
+sleep 0.3
+start_lulld
+expect 5 "the new lulld thaws what the old one froze" 'lulld: .*thawing what a previous instance froze'
+expect 5 "the applications register again" 'Messenger: .*registered$'
+expect 5 "and get their grant" 'Messenger: .*grant interval 4 s'
+call Sleep false
+expect 8 "runs go on" 'Messenger: .*run [0-9]+ window'
+
+echo "--- without lulld the application runs on its own timer"
+mark
+kill "$LULLD"
+expect 3 "lulld thaws everything when it exits" 'lulld: .*thawing|Messenger: .*not registered'
+expect 8 "fallback run after the interval asked for" 'Messenger: .*run [0-9]+ window \(fallback\)'
+
+echo "$(stamp) test: end" >> "$LOG"
+[ "$FAILED" = 0 ] && echo "windows-test: all checks passed" || echo "windows-test: FAILED"
+exit "$FAILED"

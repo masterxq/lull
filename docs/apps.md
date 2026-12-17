@@ -4,16 +4,67 @@ How an application behaves so that the phone can sleep and the application still
 itself is described in the [README](../README.md#interface) and in
 [io.github.masterxq.Lull1.xml](../data/io.github.masterxq.Lull1.xml).
 
+## The client library
+
+For Qt there is a small library in [client/](../client) (`Lull::Client`, a static library with one header; add the
+directory to your build with `add_subdirectory` or `FetchContent` and link `lullclient`). It registers, follows what
+was granted, registers again when the service restarts and, where there is no lull, drives the same signal from a
+timer of its own, so that your application has one code path:
+
+```cpp
+Lull::Options options;
+options.intervalS = 85;                               // the server drops an idle connection after 85 s
+options.network = Lull::Options::Network::Required;
+options.packets = true;                               // a run when data for us wakes the phone
+auto *lull = new Lull::Client(options, this);
+connect(lull, &Lull::Client::run, this, [this, lull](const Lull::Run &run) {
+    // run.reason: window, packet, exact, network-change; run.network: what is connected; run.budgetMs: your time
+    doTheWork(run, [lull, run] { lull->done(run); });  // always answer, also when the work failed
+});
+connect(lull, &Lull::Client::grantChanged, this, [this, lull] {
+    // lull->intervalS() is what you really get; choose how to work from it (see "What you get")
+});
+```
+
+`tests/probe.cpp` is a complete application on the library. Other languages use the D-Bus interface directly.
+
 ## lull is optional
 
-- Check whether `io.github.masterxq.Lull1` exists on the session bus. If it does, register; while the phone sleeps,
-  that is the only way to get CPU time.
-- Keep a wake-up concept of your own for systems without lull, but never use it when lull is there: wake-ups that
-  lull does not know about are not aligned with the others and break the idea of one wake-up for all. An application
-  on the allow list with an interval gets windows also without registering: it is thawed, and the phone stays awake
-  until it is done as for data (above); its own scheduled wakeups then come after lull's windows and do not fire as
-  long as it plans them from its last run.
-- Do not schedule wake-ups yourself (for example through the power manager) while registered.
+- With the library nothing is to do: without the service its runs come from a timer (`run.fallback`), which does
+  not wake a sleeping system. If you need wakeups on a system without lull, keep a concept of your own for that
+  case, but never use it when lull is there (`Lull::Client::managed()`): wakeups lull does not know about are not
+  aligned with the others and break the idea of one wakeup for all.
+- Do not schedule wakeups yourself (for example through the power manager) while registered. For a run at an exact
+  time (an alarm) there is `scheduleExact`, which needs the right for it.
+- An application that does not register is not lost: in the large window (every 15 minutes by default) lull thaws
+  every frozen application until it is idle. It gets no signal, though, and cannot say when it is done.
+
+## What you get
+
+What an application may do is the user's decision (the allow list), not the application's. The grant tells you the
+outcome; do not assume, read it:
+
+- `interval-s`: how often you really run. You ask for the longest time you can accept and get the next shorter
+  step of the grid (a tick is 60 s by default, the steps are 1, 3, 5 and 15 minutes and multiples of 15), but not
+  less than the allow list gives you. Without an entry there you run in the large windows only, however little you
+  asked for. 0 means no regular runs at all.
+- `packets`: whether data for you wakes you. If not, you learn of new data in your next run.
+- `kept`: which connections usually stay up while the phone sleeps. Without Wi-Fi in it, a connection over Wi-Fi
+  is gone with the sleep.
+- Examples: a messenger that wants a keepalive every 85 s and gets 60 s keeps its connection open and pings in
+  every run. If it gets 900 s instead, a connection kept open would only be dropped by the server and wake the
+  phone for nothing: it closes the connection before the sleep and fetches in its runs, or relies on `packets`.
+- The grant changes (the user edits the list, your runs took too long): follow `grantChanged`.
+
+## Taking too long
+
+- A run has a budget: a few seconds at a tick, more in a large window (`budget-ms`, `budget-large-ms`). Ask for
+  more with `extend` when you see that you need it, up to the budget of a large window.
+- A run without `done` in its time is cut off: the phone sleeps, you are frozen and go on in your next run. Your
+  interval then grows by one step, and shrinks by one step with every run that ends in time. A slow network costs
+  you a few minutes, not your place: you never lose the large window, and everything is reset when the display
+  comes on.
+- So: bound every network operation by the time you have left, and call `done` also when the work failed.
 
 ## Frozen while the display is off
 
@@ -34,24 +85,28 @@ itself is described in the [README](../README.md#interface) and in
   it. A connection you close yourself is cleaner than one the system breaks: the server learns that you are gone
   and stops sending.
 - A connection you keep open in the sleep may run over Wi-Fi that goes away with the sleep (no wake-on-WLAN, or
-  the user turned it off for the sleep). Then lull sends you an extra `Run` right after `PrepareForSleep(true)`,
-  with a short budget (a few seconds) and the connections that are left in `network` (usually mobile data). Move the
-  connection there and call `Done`; the phone sleeps when all are done. This run does not count for your interval.
+  the user turned it off for the sleep). Then lull sends you an extra run with reason `network-change` right after
+  `PrepareForSleep(true)`, with a short budget (a few seconds) and the connections that are left in `network`
+  (usually mobile data). Move the connection there and call `done`; the phone sleeps when all are done. This run
+  does not count for your interval.
 - For messages that must arrive at once, use [UnifiedPush](https://unifiedpush.org/): one connection of the push
   distributor serves all applications. A connection of your own that the server expects to be pinged every few
   seconds keeps the phone awake.
 
-## In your window
+## In your run
 
-- `Run(window, budget, network)` gives you `budget` milliseconds. `network` says which connections are up (1 mobile
-  data, 2 Wi-Fi, 4 other, 0 none). If you registered as needing the network, `Run` comes only after NetworkManager
-  confirmed that the internet is reachable; if that does not happen within a few seconds, `Run` comes with
-  `network` 0.
+- A run gives you `budgetMs` milliseconds. `network` says which connections are up (1 mobile data, 2 Wi-Fi,
+  4 other, 0 none). If you registered as using the network and the connections changed since lull last confirmed
+  that the internet is reachable, the run comes only after a new confirmation (`networkChecked`); if that does not
+  happen within the wait (1 s at a tick, longer in a large window), it comes with `network` 0. While the
+  connections stay the same there is no check, so test your own connection as described below.
+- Runs come on the same grid while the display is on (`awake`), so you need no timers of your own for periodic
+  work.
 - In wakeups that leave the display off, Wi-Fi that was disconnected for the sleep stays off; you get mobile data.
 - Assume that any connection you kept may have been broken while the phone slept (address change, NAT timeout, server
   restart). Test it with a short timeout, about 2 s; if it does not answer, connect again.
 - With `network` 0, do not try to connect; do only what works offline.
-- Call `Done(window)` as soon as you are finished, also when your work failed. The phone goes back to sleep when all
+- Call `done` as soon as you are finished, also when your work failed. The phone goes back to sleep when all
   applications of the window are done; every second you keep it awake costs battery.
 
 ## Data that wakes the phone
@@ -60,9 +115,11 @@ Incoming data on a connection kept open in the sleep (Wi-Fi with wake-on-WLAN, m
 of any window, and the display stays off.
 
 - With the system part of lull (`lull-system`), lull knows which socket received the data. If your application is
-  allowed, lull thaws it and keeps the phone awake until you are done: you read the data, use no CPU for a moment
-  (1.5 s by default) and hold no sleep inhibitor; at most 20 s by default. If your application is not allowed, it stays
-  frozen and the phone sleeps again at once; you read the data when the display is on.
+  allowed (`packets` in the grant) and registered with the option `packets`, it is thawed and gets a run with
+  reason `packet`: read the data, handle it, call `done`. Without the option lull thaws it and keeps the phone
+  awake until it looks done: it read the data, uses no CPU for a moment (1.5 s by default) and holds no sleep
+  inhibitor; at most 20 s by default. If your application is not allowed, it stays frozen and the phone sleeps again
+  at once; you read the data in your next run or when the display is on.
 - Read the data right away. If handling it takes longer, take a suspend inhibition while you work: logind
   `Inhibit("sleep", <name>, <why>, "block")` and close the returned file descriptor when done, or
   `Inhibit(<name>, <why>)` of `org.freedesktop.PowerManagement.Inhibit` (object `/org/freedesktop/PowerManagement/Inhibit`)
@@ -79,6 +136,8 @@ of any window, and the display stays off.
 
 ## Interval
 
-- Register with the longest gap between two runs that you can tolerate, not the shortest you would like. lull runs
-  you at most that long after your last run and never more often than its minimum period.
-- Change it with `SetInterval` when your needs change (for example a longer interval while nothing is pending).
+- Ask for the longest time between two runs that you can accept, not the shortest you would like; what you get is
+  in the grant (above).
+- Change it with `setOptions` when your needs change (for example a longer interval while nothing is pending).
+- Testing: `lullctl run <application id>` sends you a run at once, `lullctl grants` shows what every registration
+  asked for and got, its last run in time and its overruns.

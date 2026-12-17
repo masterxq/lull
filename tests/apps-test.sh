@@ -3,7 +3,7 @@
 # PC test of freezing, packet attribution, windows of allowed applications and the wake statistics of lulld with
 # fake services (no root, nothing real is frozen):
 #   tests/apps-test.sh <build directory>
-# Runs about 60 s and prints the log of all parts with times; the lines starting with "check:" say what to look
+# Runs up to 50 s (a window may also run in the first wakeup, depending on the wall clock) and prints the log of all parts with times; the lines starting with "check:" say what to look
 # for at that point.
 set -eu
 export LC_ALL=C.UTF-8
@@ -74,7 +74,9 @@ cg() { echo "$LULL_USER_CGROUP/app.slice/$1"; }
 
 cat > "$LULL_CONF" <<EOF
 [windows]
-min-period=12
+tick=12
+large-every=1
+thaw-all=false
 early-share=0
 budget=5
 [apps]
@@ -99,6 +101,9 @@ run() {
 	LAST=$!
 	PIDS="$PIDS $LAST"
 }
+# the windows lie on the grid of the wall clock: start so that one comes about 15 s from now
+sleep "$(date +%s.%N | awk '{ print (21 - ($1 % 12)) % 12 }')"
+T0=$(date +%s.%N)
 run fake python3 -u "$TESTS/fake-desktop.py"
 sleep 1
 QT_LOGGING_RULES='lull.*.debug=true' run lulld "$BUILD/lulld"
@@ -136,7 +141,7 @@ say "wakeup by the RTC that is not ours: nothing (power manager decides), applic
 call Sleep false
 sleep 1
 call OnThaw "'app-org.example.Signal@autostart.service'" "uint32 4004" "uint32 1500"
-say "window (~13 s after start): Signal thawed, holds a block inhibitor 1.5 s, done ~0.6 s after it, window ends, wakeupHandled"
+say "window (~15 s after start): Signal thawed, holds a block inhibitor 1.5 s, done ~0.6 s after it, window ends, wakeupHandled"
 sleep 5
 display on
 say "display on: everything thawed"
@@ -155,7 +160,7 @@ call Packet "'wlan0'" "'$(cg app-org.example.Messenger@autostart.service)'"
 sleep 1.5
 call Sleep true
 sleep 1
-say "resume with the display on: window 2 (~25 s after start) runs while awake"
+say "resume with the display on: window 2 (~27 s after start) runs while awake"
 call Sleep false
 sleep 3.5
 display off

@@ -10,9 +10,11 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QVariantMap>
 
 #include "apps.h"
 #include "network.h"
+#include "plan.h"
 #include "powerstate.h"
 #include "wakes.h"
 #include "wifi.h"
@@ -22,21 +24,25 @@ class QDBusServiceWatcher;
 class Scheduler;
 
 struct Config {
-    // windows are never closer together than this, whatever the registrations ask for (seconds)
-    uint minPeriod = 900;
-    // and never further apart while there is a registration (seconds)
-    uint maxPeriod = 3600;
-    // time the applications of one window have for their work (milliseconds); below the 30 s PowerDevil waits
-    // after a wakeup that left the display off
-    uint budgetMs = 20000;
-    // longest wait for a reachable network before Run is sent to applications that need it (milliseconds)
+    // the grid of the windows: a tick (seconds) and how many ticks lie between two large windows
+    Plan::Grid grid;
+    // time an application has for a run at a tick and in a large window (milliseconds)
+    uint budgetTickMs = 3000;
+    uint budgetMs = 15000;
+    // in the large window all frozen applications run, also those that are not on the allow list
+    bool thawAll = true;
+    // such an application counts as done after this long without activity (milliseconds)
+    uint thawAllIdleMs = 3000;
+    // longest wait for a reachable network before Run is sent to applications that use it, in a large window and
+    // at a tick (milliseconds)
     uint networkWaitMs = 10000;
-    // time the applications that need the network have in the window before the system sleeps when Wi-Fi goes
+    uint networkWaitTickMs = 1000;
+    // time the applications that use the network have in the window before the system sleeps when Wi-Fi goes
     // away (milliseconds); at most what logind lets a delay inhibitor hold up the suspend
     uint switchBudgetMs = 4000;
     // Wi-Fi that disconnects for the system sleep stays off until the display is on again
     bool wifiOffWhileDark = true;
-    // a window due within this share of the period runs early when the system is awake anyway
+    // a run due within this share of its interval happens early when the system woke up for something else
     double earlyShare = 0.25;
     // applications are frozen before the system sleeps and stay so in wakeups that leave the display off
     bool freezeApps = true;
@@ -60,9 +66,12 @@ class Registration : public QObject, protected QDBusContext
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "io.github.masterxq.Lull1.Registration")
+    Q_PROPERTY(QVariantMap Grant READ grant)
 
 public:
-    Registration(Scheduler *scheduler, uint id, const QString &owner, const QString &appId, uint interval, uint flags);
+    enum class Network { None, Wanted, Required };
+
+    Registration(Scheduler *scheduler, uint id, const QString &owner, const QString &appId, const QString &unit);
     // an application of the allow list with an interval that knows nothing of lull: no owner, no Run; it runs while
     // the window keeps the system awake, until it is idle
     bool internal() const { return m_owner.isEmpty(); }
@@ -70,23 +79,62 @@ public:
     QString path() const;
     uint id() const { return m_id; }
     const QString &owner() const { return m_owner; }
+    // the application as the allow list names it and its systemd unit, from the process that registered
     const QString &appId() const { return m_appId; }
-    uint interval() const { return m_interval; }
-    uint flags() const { return m_flags; }
+    const QString &unit() const { return m_unit; }
+    QVariantMap grant() const { return m_grant; }
+    // true if something but the time of the next run changed
+    bool setGrant(const QVariantMap &grant);
+    void applyOptions(const QVariantMap &options);
+    bool usesNetwork() const { return network != Network::None; }
 
-    // realtime (ms since the epoch) of the last run, or of the registration before the first run
-    qint64 lastRun = 0;
-    // window this registration was sent Run for and has not answered yet, 0 if none
-    uint pendingWindow = 0;
+    // options of the application
+    QString name;
+    quint64 requestedS = 0;
+    Network network = Network::None;
+    bool largeOnly = false;
+    bool wantsPackets = false;
+    uint workMs = 0;
+
+    // interval in ticks as granted now, 0 for no regular runs
+    uint ticks = 0;
+    // steps the interval is stretched by, see Plan::granted()
+    uint stretch = 0;
+    // tick its last regular run covered (of the registration before the first run)
+    qint64 lastRunTick = 0;
+    // run it was sent Run for and has not answered yet, 0 if none
+    uint pendingRun = 0;
+    // the run is not part of a window (a packet, an exact time, a test)
+    bool solo = false;
+    // the pending run counts when it takes too long (the display was off when it started)
+    bool counted = false;
+    // start and end of the time of the pending run (monotonic ms)
+    qint64 runStart = 0;
+    qint64 deadline = 0;
+    // runs that took longer than their time, in total and in a row
+    uint overruns = 0;
+    // realtime (ms since the epoch) of the last run that ended in time, 0 if none
+    qint64 lastInTime = 0;
+    // exact times: id -> (seconds since the epoch, cookie of the power manager)
+    struct Exact {
+        qulonglong at = 0;
+        uint cookie = 0;
+    };
+    QHash<uint, Exact> exact;
+    // exact times that came while a run was pending
+    QList<uint> exactQueue;
 
 public Q_SLOTS:
-    Q_SCRIPTABLE void Done(uint window);
-    Q_SCRIPTABLE void SetInterval(uint interval);
+    Q_SCRIPTABLE void Done(uint run, const QVariantMap &result);
+    Q_SCRIPTABLE uint Extend(uint run, uint ms);
+    Q_SCRIPTABLE void Update(const QVariantMap &options);
+    Q_SCRIPTABLE uint ScheduleExact(qulonglong time, const QVariantMap &options);
+    Q_SCRIPTABLE void CancelExact(uint id);
     Q_SCRIPTABLE void Unregister();
 
 Q_SIGNALS:
     // sent as a signal targeted at the owner, see Scheduler::sendRun()
-    Q_SCRIPTABLE void Run(uint window, uint budget, uint network);
+    Q_SCRIPTABLE void Run(uint run, const QVariantMap &info);
 
 private:
     bool fromOwner();
@@ -95,8 +143,8 @@ private:
     uint m_id;
     QString m_owner;
     QString m_appId;
-    uint m_interval;
-    uint m_flags;
+    QString m_unit;
+    QVariantMap m_grant;
 };
 
 // io.github.masterxq.Lull1.Windows and the window logic
@@ -104,27 +152,34 @@ class Scheduler : public QObject, protected QDBusContext
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "io.github.masterxq.Lull1.Windows")
-    Q_PROPERTY(uint Period READ period)
+    Q_PROPERTY(QStringList Features READ features)
+    Q_PROPERTY(uint Tick READ tick)
     Q_PROPERTY(qulonglong NextWindow READ nextWindow)
 
 public:
-    static constexpr uint FlagNetwork = 1;
-
     explicit Scheduler(const Config &config, QObject *parent = nullptr);
     bool start();
     // before the service exits
     void stop();
 
-    uint period() const;
+    QStringList features() const;
+    uint tick() const { return m_config.grid.tickS; }
     qulonglong nextWindow() const;
 
     // from Registration
-    void done(Registration *registration, uint window);
-    void intervalChanged(Registration *registration);
+    void done(Registration *registration, uint run);
+    uint extend(Registration *registration, uint run, uint ms);
+    void optionsChanged(Registration *registration);
+    uint scheduleExact(Registration *registration, qulonglong time);
+    void cancelExact(Registration *registration, uint id);
     void unregister(Registration *registration);
 
 public Q_SLOTS:
-    Q_SCRIPTABLE QDBusObjectPath Register(const QString &appId, uint interval, uint flags);
+    Q_SCRIPTABLE QDBusObjectPath Register(const QVariantMap &options);
+    // the registrations with what they were granted, for lullctl
+    Q_SCRIPTABLE QList<QVariantMap> List();
+    // sends Run to the registrations of an application right away; not for applications themselves
+    Q_SCRIPTABLE uint Trigger(const QString &app, const QString &reason);
 
 private Q_SLOTS:
     void onOwnerGone(const QString &service);
@@ -132,7 +187,7 @@ private Q_SLOTS:
 
 private:
     friend class WakeupReceiver;
-    enum class Trigger { OwnWakeup, Timer, Early, Switch };
+    enum class Cause { OwnWakeup, Timer, Early, Switch };
     // the time between a resume and the next suspend
     struct Wake {
         bool active = false;
@@ -145,16 +200,40 @@ private:
         QStringList interfaces;
         QElapsedTimer clock;
     };
+    // an application lull waits for without a registration telling when it is done
+    struct Work {
+        Registration *registration = nullptr;
+        // part of the open window
+        bool window = false;
+    };
 
+    uint minIntervalS(const Registration *registration) const;
+    void regrant(Registration *registration, bool announce = true);
+    void regrantAll();
+    QVariantMap grantOf(const Registration *registration) const;
+    bool shadowed(const Registration *registration) const;
+    bool wantsLarge() const;
     void replan();
     void schedule();
     void armTimer();
     void clearCookie();
-    void runWindow(Trigger trigger);
-    void startRuns(uint network);
-    void sendRun(Registration *registration, uint network);
+    void runWindow(Cause trigger);
+    void startRuns(uint network, bool checked);
+    void thawRest();
+    void sendRun(Registration *registration, const QString &reason, uint budgetMs, uint network, bool checked,
+                 const QVariantMap &extra = {});
+    bool soloRun(Registration *registration, const QString &reason, const QVariantMap &extra = {});
+    void runEnded(Registration *registration, bool inTime);
+    void armDeadline();
+    void checkDeadlines();
+    void checkWindowDone();
     void endWindow(const char *reason);
+    bool early(const Registration *registration, qint64 tick) const;
+    void catchUp();
+    uint keptConnections() const;
     void ownWakeup(int cookie);
+    void exactFired(Registration *registration, uint id);
+    void requestExact(Registration *registration, uint id);
     void takeSleepLock();
     void releaseSleepLock();
     void beforeSleep();
@@ -170,13 +249,15 @@ private:
     void endWake();
     void onPacket(const PacketReports::Packet &packet);
     void laterPacket(const PacketReports::Packet &packet);
+    bool packetRun(const Apps::Unit &unit);
     void startWork(const QString &unit, const QString &cgroup, const QString &appId, std::optional<AppWork::Socket> socket,
-                   Registration *registration, int idleMs, int limitMs);
+                   Work kind, int idleMs, int limitMs);
     void pollWork();
     void tryFinishWake();
     void takeWakeLock();
     void releaseWakeLock();
     void thawOwner(Registration *registration);
+    Registration *registrationOfUnit(const QString &unit) const;
 
     Config m_config;
     QDBusConnection m_session;
@@ -184,9 +265,17 @@ private:
     QDBusServiceWatcher *m_watcher;
     QHash<QString, Registration *> m_registrations; // by path
     uint m_nextId = 1;
+    uint m_runId = 0;
+    uint m_exactId = 0;
+    // connections that stay up in the sleep, for the grants
+    uint m_kept = 0;
 
-    // planned window: realtime ms since the epoch, 0 if none
-    qint64 m_nextAt = 0;
+    // planned window: its tick, 0 if none
+    qint64 m_nextTick = 0;
+    // tick of the last large window that ran
+    qint64 m_lastLargeTick = 0;
+    // applications that do not register are frozen (or will be before the sleep) and get the large window
+    bool m_thawAllWanted = false;
     // fallback timer while awake (monotonic, stops in suspend)
     QTimer m_timer;
     // PowerDevil cookie of the planned wakeup, 0 if none
@@ -196,17 +285,21 @@ private:
     quint64 m_request = 0;
     bool m_requestPending = false;
     bool m_powerDevil = true;
+    // cookies of ours that fired since the last suspend
+    QSet<uint> m_firedCookies;
 
     // the running window
     uint m_window = 0;
     bool m_windowOpen = false;
     bool m_windowOwnWakeup = false;
-    qint64 m_windowNominal = 0;
+    bool m_windowLarge = false;
+    bool m_windowDark = false;
+    qint64 m_windowTick = 0;
     qint64 m_windowStart = 0;
-    Trigger m_windowTrigger = Trigger::Timer;
+    Cause m_windowTrigger = Cause::Timer;
     uint m_windowBudgetMs = 0;
     QList<Registration *> m_toRun;
-    QTimer m_budgetTimer;
+    QTimer m_deadlineTimer;
     bool m_waitingForNetwork = false;
 
     NetworkMonitor m_network;
@@ -233,7 +326,7 @@ private:
     // longest wait for the wake state after the resume
     QTimer m_stateTimer;
 
-    // resume seen, waiting whether it was our own wakeup before an early window
+    // resume seen without a wake state: waiting whether it was our own wakeup before runs are caught up
     QTimer m_resumeTimer;
 
     Apps m_apps;
@@ -253,8 +346,8 @@ private:
     QList<PacketReports::Packet> m_earlyPackets;
     // CLOCK_MONOTONIC (microseconds) at the last PrepareForSleep(true): a packet recorded before is from an earlier wakeup
     quint64 m_sleepUs = 0;
-    // applications lull waits for, by unit; the registration if it runs in a window
-    QHash<AppWork *, Registration *> m_work;
+    // applications lull waits for
+    QHash<AppWork *, Work> m_work;
     // units thawed in this wakeup (for a packet, a window), not frozen again before the next suspend
     QSet<QString> m_thawedForWake;
     QTimer m_workTimer;

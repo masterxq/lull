@@ -1,71 +1,138 @@
 <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <!--
-  lull: shared maintenance windows for background work while the phone sleeps.
+  lull: shared windows for background work while the phone sleeps.
 
   Service io.github.masterxq.Lull1 on the session bus, D-Bus activatable.
 
-  Applications that need to do periodic background work (a keepalive, fetching new messages) do not schedule
-  wakeups of their own. They register here with the longest gap they tolerate between two runs. The service
-  wakes the system at times it chooses, one wakeup for all registered applications: a window. In a window every
-  application that would otherwise be overdue before the next window gets the signal Run on its registration
-  object, does its work and calls Done. The window ends when all have answered or the budget is used up; if the
-  window woke the system, it goes back to sleep right after.
+  Applications that need to do background work (a keepalive, fetching new messages) do not schedule wakeups of
+  their own. They register here with the longest time they accept between two runs. The service wakes the system
+  on a grid of ticks, one wakeup for all applications that are due, sends each of them the signal Run on its
+  registration, and lets the system sleep again when all have answered Done or their time is over. The property
+  Grant of a registration says what the application actually gets, so that it can choose how to work.
 
-  Incoming data still wakes the system at once; that is not part of the windows. When the system is awake
-  anyway (woken by data or a call) and a window is near, the service runs the window early instead of waking
-  the system for it later.
+  Extending the interface. Options, grants and the details of a run are dictionaries (a{sv}):
+    - both sides ignore keys they do not know;
+    - a key never changes its type or meaning, a new meaning gets a new key;
+    - a missing key means the default written here;
+    - numbers carry their unit in the key ("-s", "-ms"); an unknown value of an enumeration means the default.
+  The property Features names what this service implements. A new interface name comes only if one of these
+  rules cannot be kept.
+
+  Who an application is, and with it what it may do, is taken from the systemd unit of the process that registers
+  (app-<desktop entry id>...), not from what it says about itself. The rights are the user's allow list (section
+  [allow] of the configuration).
 -->
 <node>
   <interface name="io.github.masterxq.Lull1.Windows">
     <!--
       Register:
-      @app_id: name of the application, for the log (e.g. its desktop file id)
-      @interval: longest acceptable time in seconds between two runs of this application; the service runs it
-                 at most this long after the previous run, possibly earlier. The service never makes windows more
-                 frequent than its minimum period (configuration), so a shorter interval behaves like that period.
-      @flags: bit 0 (1): the application needs the network in its run; the service waits a bounded time for
-              NetworkManager to confirm that the internet is reachable before it sends Run. Such applications also
-              get Run right before the system sleeps when Wi-Fi disconnects for the sleep, to move connections they
-              keep to the connections that are left (usually mobile data); that run does not count for the interval.
+      @options:
+        interval-s (t): longest time in seconds between two runs the application accepts. The service rounds it
+                        down to its grid (it never becomes longer), but not below the shortest interval the
+                        application may have. Default 0: no regular runs.
+        network (s):    "none" (default): the work does not use the network; "wanted": it uses the network but
+                        also does something without; "required": without the network it is pointless. With
+                        wanted and required the service confirms that the internet is reachable before Run when
+                        the connections changed, and sends a run with reason network-change right before the
+                        system sleeps when Wi-Fi disconnects for the sleep, to move connections to what is left.
+        window (s):     "any" (default) or "large": only in the large windows.
+        packets (b):    a run when data for the application wakes the system, if it may (default false).
+        work-ms (u):    usual duration of the work, a hint (default 0: unknown).
+        name (s):       a label for logs and statistics.
       @handle: object of this registration (interface io.github.masterxq.Lull1.Registration)
 
-      The registration lasts until Unregister or until the caller leaves the bus. The first run comes one
-      interval (rounded to a window) after the registration.
+      The registration lasts until Unregister or until the caller leaves the bus; a restart of the service ends it
+      as well (watch the name and register again).
     -->
     <method name="Register">
-      <arg name="app_id" type="s" direction="in"/>
-      <arg name="interval" type="u" direction="in"/>
-      <arg name="flags" type="u" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
       <arg name="handle" type="o" direction="out"/>
     </method>
-    <!-- current time between two windows in seconds, 0 without registrations -->
-    <property name="Period" type="u" access="read"/>
+    <!-- the registrations with what they were granted, for tools: per entry the keys of Grant and app, name,
+         registered, requested-s, overruns, last-in-time (seconds since the epoch), running -->
+    <method name="List">
+      <arg name="registrations" type="aa{sv}" direction="out"/>
+    </method>
+    <!-- Sends Run with the given reason (empty: "test") to the registrations of an application (its id or its
+         label) right away and returns how many got it. For people and tests; refused for callers that are
+         applications. -->
+    <method name="Trigger">
+      <arg name="app" type="s" direction="in"/>
+      <arg name="reason" type="s" direction="in"/>
+      <arg name="count" type="u" direction="out"/>
+    </method>
+    <!-- what this service implements: windows, grant, extend, exact, packets (with the system part) -->
+    <property name="Features" type="as" access="read"/>
+    <!-- the tick of the grid in seconds -->
+    <property name="Tick" type="u" access="read"/>
     <!-- start of the next window, seconds since the epoch, 0 if none is planned -->
     <property name="NextWindow" type="t" access="read"/>
   </interface>
 
   <interface name="io.github.masterxq.Lull1.Registration">
     <!--
+      Grant: what the application gets. PropertiesChanged is sent to the owner when something but next-run changes.
+        interval-s (u):      interval of its regular runs in seconds, 0 for none. It grows by a step when a run
+                             takes longer than its time and shrinks again with every run that ends in time; it
+                             never grows beyond the large window.
+        next-run (t):        its next regular run, seconds since the epoch, 0 for none
+        packets (b):         data for it may wake it (see the option packets)
+        exact (b):           it may use ScheduleExact
+        budget-ms (u):       time for a run at a tick
+        budget-large-ms (u): time for a run in a large window, and the most Extend gives
+        kept (u):            connections that usually stay up while the system sleeps: bit 0 (1) mobile data,
+                             bit 1 (2) Wi-Fi (with wake-on-WLAN), bit 2 (4) another one
+        stretch (u):         steps the interval is stretched by at the moment
+    -->
+    <property name="Grant" type="a{sv}" access="read"/>
+    <!--
       Run: sent only to the owner of the registration.
-      @window: number of the window, to be passed to Done
-      @budget: time in milliseconds the application has for its work; the window ends after it
-      @network: connections available at the start of the run: bit 0 (1) mobile data, bit 1 (2) Wi-Fi,
-                bit 2 (4) another connection; 0 for none. For applications that need the network 0 also when
-                NetworkManager did not confirm full connectivity within the wait.
+      @run:  number of the run, to be passed to Done and Extend
+      @info:
+        reason (s):           "window" (a regular run), "packet" (data for the application woke the system),
+                              "exact" (a time set with ScheduleExact), "network-change" (Wi-Fi went away before
+                              the system sleeps), "test"
+        budget-ms (u):        time the application has; a run without Done in that time is cut off (the
+                              application is frozen with the next sleep and goes on in its next run)
+        network (u):          connections that are up: bit 0 (1) mobile data, bit 1 (2) Wi-Fi, bit 2 (4) another
+                              one; 0 for none, and for applications that use the network also when the internet
+                              was not confirmed reachable within the wait
+        network-checked (b):  the reachability was confirmed right before this run; false when the service relied
+                              on the connections being the ones it confirmed before
+        awake (b):            the display is on. Runs come on the grid then as well, so that the application needs
+                              no timers of its own.
+        large (b):            the run is part of a large window
+        exact-id (u):         for reason exact, the id ScheduleExact returned
     -->
     <signal name="Run">
-      <arg name="window" type="u"/>
-      <arg name="budget" type="u"/>
-      <arg name="network" type="u"/>
+      <arg name="run" type="u"/>
+      <arg name="info" type="a{sv}"/>
     </signal>
-    <!-- the work of the run is done (also when it failed); the system may go back to sleep -->
+    <!-- the work of the run is over (also when it failed); @result is reserved, pass an empty dictionary -->
     <method name="Done">
-      <arg name="window" type="u" direction="in"/>
+      <arg name="run" type="u" direction="in"/>
+      <arg name="result" type="a{sv}" direction="in"/>
     </method>
-    <!-- change the interval of this registration (seconds) -->
-    <method name="SetInterval">
-      <arg name="interval" type="u" direction="in"/>
+    <!-- asks for @ms more time for the run; returns what was granted, in total at most budget-large-ms -->
+    <method name="Extend">
+      <arg name="run" type="u" direction="in"/>
+      <arg name="ms" type="u" direction="in"/>
+      <arg name="granted" type="u" direction="out"/>
+    </method>
+    <!-- changes options of the registration; keys that are left out keep their value -->
+    <method name="Update">
+      <arg name="options" type="a{sv}" direction="in"/>
+    </method>
+    <!-- A run with reason exact at @time (seconds since the epoch), also from the system sleep; for alarms and
+         reminders. Needs the right for it (Grant.exact), else the call fails. @options is reserved. -->
+    <method name="ScheduleExact">
+      <arg name="time" type="t" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="id" type="u" direction="out"/>
+    </method>
+    <method name="CancelExact">
+      <arg name="id" type="u" direction="in"/>
     </method>
     <method name="Unregister"/>
   </interface>

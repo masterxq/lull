@@ -35,6 +35,9 @@ public:
     bool available() const;
     // kinds of activated connections (Mobile, Wifi, Other)
     uint kinds() const;
+    // The internet counts as reachable without a new check: NetworkManager reports full connectivity and the
+    // activated connections are the ones a check confirmed last. kinds is set as by kinds().
+    bool settled(uint *kinds);
     // activated Wi-Fi links as of the last change NetworkManager reported while not frozen: NetworkManager starts
     // to take Wi-Fi down as soon as it sees PrepareForSleep(true), before lulld can ask
     QList<WifiLink> activeWifi() const { return m_wifi; }
@@ -60,6 +63,8 @@ private:
     void finishDown(bool down);
     bool anyActivated(const QStringList &devices) const;
     uint connectivity() const;
+    // activated connections: their kinds and their object paths as one string
+    uint active(QString *signature) const;
     void refreshWifi();
 
     QDBusConnection m_system;
@@ -70,6 +75,8 @@ private:
     QTimer m_reachableTimer;
     quint64 m_reachableRequest = 0;
     bool m_checkDenied = false;
+    // activated connections when a check confirmed full connectivity last
+    QString m_confirmed;
 
     std::function<void(bool)> m_downDone;
     QStringList m_downDevices;

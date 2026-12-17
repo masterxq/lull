@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(lull LANGUAGES CXX VERSION 0.1.1)
+project(lull LANGUAGES CXX VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core DBus)
 include(GNUInstallDirs)
 
-add_executable(lulld src/main.cpp src/scheduler.cpp src/scheduler.h src/network.cpp src/network.h src/wifi.cpp src/wifi.h
+add_executable(lulld src/main.cpp src/scheduler.cpp src/scheduler.h src/plan.h src/network.cpp src/network.h src/wifi.cpp src/wifi.h
                src/apps.cpp src/apps.h src/powerstate.cpp src/powerstate.h src/wakes.cpp src/wakes.h src/wakeentry.h src/work.cpp src/work.h)
 target_link_libraries(lulld PRIVATE Qt6::Core Qt6::DBus)
 target_compile_definitions(lulld PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_KEYWORDS)
@@ -35,5 +35,13 @@ target_link_libraries(lullctl PRIVATE Qt6::Core Qt6::DBus)
 target_compile_definitions(lullctl PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_KEYWORDS)
 install(TARGETS lullctl DESTINATION ${CMAKE_INSTALL_BINDIR})
 
+# client library for applications: a static library with one header, also usable with add_subdirectory(client)
+add_subdirectory(client)
+
 add_executable(lull-probe tests/probe.cpp)
-target_link_libraries(lull-probe PRIVATE Qt6::Core Qt6::DBus)
+target_link_libraries(lull-probe PRIVATE lullclient)
+
+add_executable(lull-plan-test tests/plan-test.cpp src/plan.h)
+target_link_libraries(lull-plan-test PRIVATE Qt6::Core)
+enable_testing()
+add_test(NAME plan COMMAND lull-plan-test)

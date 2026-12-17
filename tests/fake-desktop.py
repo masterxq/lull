@@ -18,6 +18,9 @@
 #   Packet(s if, s cgroup)        lull-system reports a packet (TCP, local port 5000, remote port 443)
 #   OldPacket(s if, s cgroup)     the same for a packet received 10 s ago (a late report of an earlier wakeup)
 #   OnThaw(s unit, u pid, u ms)   when the unit is thawed, pid takes a block inhibitor for ms
+#   Net(s what)                   full | none: what the connectivity check answers (none: no answer, connectivity
+#                                 limited); reconnect: the mobile connection is a new one
+#   Drop(b)                       scheduled wakeups of PowerDevil do not call back (a wakeup that never came)
 import os, time
 import dbus, dbus.service, dbus.lowlevel
 from dbus.mainloop.glib import DBusGMainLoop
@@ -128,26 +131,45 @@ class Logind(dbus.service.Object):
     def OnThaw(self, unit, pid, ms):
         self.on_thaw[str(unit)] = (int(pid), int(ms))
 
+    @dbus.service.method("io.github.masterxq.LullTest", in_signature="s")
+    def Net(self, what):
+        log(f"network: {what}")
+        if what == "reconnect":
+            nm.reconnect()
+        else:
+            nm.check = str(what)
+
+    @dbus.service.method("io.github.masterxq.LullTest", in_signature="b")
+    def Drop(self, drop):
+        pd.drop = bool(drop)
+
 
 class NetworkManager(dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, "/org/freedesktop/NetworkManager")
-        self.ac = ActiveConnection(bus)
+        self.bus, self.check, self.number = bus, "full", 1
+        self.ac = ActiveConnection(bus, self.number)
+
+    def reconnect(self):
+        self.ac.remove_from_connection()
+        self.number += 1
+        self.ac = ActiveConnection(self.bus, self.number)
 
     @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
     def Get(self, interface, name):
-        return {"Connectivity": dbus.UInt32(4), "State": dbus.UInt32(70),
+        return {"Connectivity": dbus.UInt32(4 if self.check == "full" else 3), "State": dbus.UInt32(70),
                 "ActiveConnections": dbus.Array([dbus.ObjectPath(self.ac.path)], signature="o")}[name]
 
-    @dbus.service.method("org.freedesktop.NetworkManager", out_signature="u")
-    def CheckConnectivity(self):
-        return dbus.UInt32(4)
+    @dbus.service.method("org.freedesktop.NetworkManager", out_signature="u", async_callbacks=("ok", "err"))
+    def CheckConnectivity(self, ok, err):
+        log(f"network: connectivity check ({self.check})")
+        if self.check == "full":
+            ok(dbus.UInt32(4))
 
 
 class ActiveConnection(dbus.service.Object):
-    path = "/org/freedesktop/NetworkManager/ActiveConnection/1"
-
-    def __init__(self, bus):
+    def __init__(self, bus, number):
+        self.path = f"/org/freedesktop/NetworkManager/ActiveConnection/{number}"
         super().__init__(bus, self.path)
 
     @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
@@ -207,6 +229,7 @@ class PowerDevil(dbus.service.Object):
         self.bus, self.cookie, self.timers = bus, 0, {}
         self.state, self.reason, self.seq = 1, "display-off", 1
         self.types, self.sources, self.names, self.next_wakeup = 0, [], [], None
+        self.drop = False
 
     def resume(self):
         if self.next_wakeup == "rtc":
@@ -251,8 +274,11 @@ class PowerDevil(dbus.service.Object):
         delay = max(0, int(ts) - time.time())
 
         def fire():
-            log(f"pd: wakeup {c}")
             self.timers.pop(c, None)
+            if self.drop:
+                log(f"pd: wakeup {c} dropped")
+                return False
+            log(f"pd: wakeup {c}")
             self.bus.get_object(service, path).wakeupCallback(dbus.Int32(c), dbus_interface="org.kde.PowerManagement",
                                                               ignore_reply=True)
             return False

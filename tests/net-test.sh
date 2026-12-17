@@ -40,7 +40,8 @@ display() {
 }
 cat > "$LULL_CONF" <<EOF
 [windows]
-min-period=10
+tick=10
+large-every=1
 network-wait=3
 budget=5
 EOF
@@ -73,32 +74,35 @@ start_lulld() {
 	sleep 0.5
 }
 
+sleep "$(date +%s.%N | awk '{ print (19.5 - ($1 % 10)) % 10 }')"
+T0=$(date +%s.%N)
 run pd python3 -u "$TESTS/fake-powerdevil.py"
 start_system
 start_lulld
 run probe "$BUILD/lull-probe" -n 10
 
-# windows every 10 s, the first about 11 s after the start
-say "window 1 (~11 s): CheckConnectivity answers full after 200 ms -> Run network 3"
+# a window every 10 s of the wall clock, the first up to 10 s after the start
+say "window 1 (~10 s): CheckConnectivity answers full after 200 ms -> run with network 3 (checked)"
 sleep 14
 test_call Set check limited
-say "window 2 (~21 s): check answers limited, Connectivity becomes 4 at ~23 s -> Run then"
+test_call Set connectivity 3
+say "window 2 (~20 s): check answers limited, Connectivity becomes 4 at ~23 s -> run then"
 sleep 7.5
 test_call Set connectivity 4
 sleep 3
 test_call Set check none
 test_call Set connectivity 3
-say "window 3 (~31 s): no answer, connectivity limited -> Run network 0 after network-wait 3 s"
+say "window 3 (~30 s): no answer, connectivity limited -> run with network 0 after network-wait 3 s"
 sleep 10
 test_call Set check deny
 test_call Set connectivity 4
-say "window 4 (~41 s): CheckConnectivity denied, Connectivity 4 -> Run network 3 at once"
+say "window 4 (~40 s): CheckConnectivity denied, Connectivity 4 -> run with network 3 at once"
 sleep 6
 test_call Set check full
 say "sleep without wake-on-WLAN: radio blocked, Wi-Fi down, window before the sleep with network 1, inhibitor released"
 test_call Sleep true
 sleep 2
-say "resume with the display off: Wi-Fi stays off, the next window (~51 s) runs with network 1"
+say "resume with the display off: Wi-Fi stays off, the next window (~50 s) runs with network 1"
 test_call Sleep false
 sleep 5
 display on
@@ -150,6 +154,6 @@ run pd python3 -u "$TESTS/fake-powerdevil.py"
 FAKE_NO_NM=1 start_system
 start_lulld
 run probe "$BUILD/lull-probe" -n 10
-say "without NetworkManager: window (~11 s later) runs at once with network 0"
+say "without NetworkManager: the window (up to 10 s later) runs at once with network 0"
 sleep 12.5
 echo "$(stamp) test: end"

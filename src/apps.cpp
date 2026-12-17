@@ -148,6 +148,42 @@ Apps::Apps(const QDBusConnection &session, const QDBusConnection &system, QObjec
     }
 }
 
+// always | packets | <seconds> (packets and a window at least that often) | a comma separated list of
+// packets, interval=<seconds>, exact, start, network=none|wanted|required | no
+Apps::Allowed Apps::Allowed::parse(const QString &value, bool *remove)
+{
+    Allowed allowed;
+    *remove = false;
+    bool any = false;
+    const QStringList parts = value.split(u',', Qt::SkipEmptyParts);
+    for (const QString &raw : parts) {
+        const QString part = raw.trimmed();
+        bool number = false;
+        const uint seconds = part.toUInt(&number);
+        if (part == u"always"_s) {
+            allowed.always = true;
+        } else if (part == u"packets"_s) {
+            allowed.packets = true;
+        } else if (number && seconds > 0) {
+            allowed.packets = true;
+            allowed.interval = seconds;
+        } else if (part.startsWith(u"interval="_s) && part.mid(9).toUInt() > 0) {
+            allowed.interval = part.mid(9).toUInt();
+        } else if (part == u"exact"_s) {
+            allowed.exact = true;
+        } else if (part == u"start"_s) {
+            allowed.start = true;
+        } else if (part.startsWith(u"network="_s)) {
+            allowed.network = part.mid(8);
+        } else {
+            continue;
+        }
+        any = true;
+    }
+    *remove = !any;
+    return allowed;
+}
+
 std::optional<Apps::Allowed> Apps::allowedFor(const QString &appId) const
 {
     const auto it = m_allowed.constFind(appId);

@@ -29,9 +29,10 @@ The source of the drawing is [docs/architecture.html](docs/architecture.html).
 
 ## Status
 
-Implemented: the shared windows, the handling of Wi-Fi around system sleep, freezing of applications in wakeups that
-leave the display off with an allow list, the attribution of the packets that wake the phone and the wake
-statistics (session service `lulld`, system service `lull-system`). Freezing hidden applications while the phone is
+Implemented: the shared windows on a common grid with a client library for applications, the handling of Wi-Fi
+around system sleep, freezing of applications in wakeups that leave the display off with an allow list, the
+attribution of the packets that wake the phone and the wake statistics (session service `lulld`, system service
+`lull-system`). Freezing hidden applications while the phone is
 in use, closing connections, wake filters in the hardware and the wake budget are not implemented yet.
 
 ## Applications while the display is off
@@ -44,10 +45,14 @@ services of the session and are never frozen, nor is anything outside the sessio
   the systemd user manager). They stay frozen in wakeups that leave the display off and are thawed as soon as a
   display is on. An application that still holds a sleep inhibitor of logind is frozen only after it released it
   (it would hold up every suspend), and not at all while it holds a block inhibitor.
-- **Allow list** (section `[allow]` of the configuration, by desktop entry id): `always` is never frozen (the dialer,
-  the SMS application and their services by default); `packets` is thawed for the data that wakes the phone for
-  it; an interval in seconds adds a window at least that often, also for applications that know nothing of lull (by
-  default the Signal client Sigmo, every 15 minutes).
+- **Allow list** (section `[allow]` of the configuration, by desktop entry id), a list of rights per application:
+  `always` is never frozen (the dialer, the SMS application and their services by default); `packets` is thawed
+  for the data that wakes the phone for it; `interval=<s>` is the shortest interval between its runs, without it
+  an application runs in the large windows only; `exact` allows runs at exact times (alarms).
+- **Everybody in the large window** (`thaw-all`, on by default): every 15 minutes all frozen applications run
+  until they are idle, also those without an entry in the allow list and those that know nothing of lull. Mail,
+  calendars and messengers keep working without any setup, only less often. The phone wakes for these windows
+  only while an application is frozen.
 - **Data that wakes the phone**: the system part tells lulld which socket received the first packet after a wakeup
   by the network. An allowed application is thawed and the phone stays awake (block inhibitor) until it is done; a
   service gets the time to read the data; a packet for an application that may not run, or no packet at all, lets
@@ -85,66 +90,80 @@ the D-Bus method is `io.github.masterxq.Lull1.Wakes.List`; details in [docs/wake
 
 Messengers, mail clients and push services need to do a little work now and then while the phone sleeps: send a
 keepalive, fetch what arrived. If every application schedules its own wakeup, the phone wakes once per
-application, and each wakeup keeps it awake for a while. lull takes the scheduling away from the applications: they
-register with the longest gap they tolerate between two runs, and lull wakes the system at times it chooses, once
-for all of them. In such a window every application that would otherwise be overdue before the next window gets a
-`Run` signal, does its work and answers `Done`. When all have answered (or the budget is used up) and the window
-woke the system, the system goes back to sleep right away.
+application, and each wakeup keeps it awake for a while, the modem even longer. lull takes the scheduling away
+from the applications: they say how long they can go without a run, and lull runs them on a common grid, once for
+all that are due. Each gets a `Run` signal, does its work and answers `Done`. When all have answered (or their
+time is over) and the window woke the system, the system goes back to sleep right away.
 
 Incoming data still wakes the phone at once; that is not part of the windows. When the phone is awake anyway (woken
-by data, a call or the user) and a window is near, the window runs early instead of waking the phone later.
+by data, a call or the user), runs that are overdue or due soon happen then instead of waking the phone later.
 
-## Interface
+## The grid
 
-Session bus, service `io.github.masterxq.Lull1` (D-Bus activatable), described with all arguments in
-[data/io.github.masterxq.Lull1.xml](data/io.github.masterxq.Lull1.xml):
-
-- `io.github.masterxq.Lull1.Windows.Register(s app_id, u interval, u flags) -> o handle` at
-  `/io/github/masterxq/Lull1`; flag 1: the application needs the network in its run. The registration ends with
-  `Unregister` or when the caller leaves the bus.
-- On the handle (`io.github.masterxq.Lull1.Registration`): signal `Run(u window, u budget_ms, u network)`, sent only
-  to the owner; method `Done(u window)`; `SetInterval(u)`; `Unregister()`.
-- Properties `Period` and `NextWindow` on `/io/github/masterxq/Lull1` (interface `Windows`).
-
-A minimal client with Qt:
-
-```cpp
-auto bus = QDBusConnection::sessionBus();
-auto call = QDBusMessage::createMethodCall("io.github.masterxq.Lull1", "/io/github/masterxq/Lull1",
-                                           "io.github.masterxq.Lull1.Windows", "Register");
-call << QStringLiteral("org.example.App") << 900u << 1u;   // every 15 min at most, needs the network
-QString handle = QDBusReply<QDBusObjectPath>(bus.call(call)).value().path();
-bus.connect("io.github.masterxq.Lull1", handle, "io.github.masterxq.Lull1.Registration", "Run",
-            this, SLOT(onRun(uint, uint, uint)));
-// onRun(): do the work within the budget, then call Done(window) on the handle
-```
-
-How an application should behave around sleep and windows: [docs/apps.md](docs/apps.md).
-
-`tests/probe.cpp` (`lull-probe`) is a complete client used for testing. `tests/net-test.sh <build directory>` runs
-lulld against fake logind, NetworkManager, PowerDevil and kernel interfaces on private buses, `tests/apps-test.sh`
-in the same way against a fake systemd user manager and system part for freezing, packets and statistics.
-
-## Scheduling
-
-- The period between windows is the shortest interval of all registrations, limited to `min-period` and
-  `max-period` of the configuration (defaults 15 and 60 minutes). An application cannot make windows more frequent
-  than `min-period`.
-- Windows lie on a grid with the period as spacing. A window runs every registration that would be overdue at the
-  next window; registrations with a longer interval skip windows. No application waits longer than its interval
-  (rounded to the start of a window), and there is one wakeup per period however many applications register.
-- Applications that need the network get `Run` only once the internet is reachable: lulld triggers one
-  connectivity check of NetworkManager per window (`CheckConnectivity`) and sends `Run` as soon as NetworkManager
-  reports full connectivity, from that check or from a later one (NetworkManager checks again when a connection
-  comes up). Without full connectivity after `network-wait` seconds `Run` comes with `network` 0. `network` says
-  which kinds of connection are active. NetworkManager reports full connectivity for every connection with a
-  default route when no check URI is configured (Debian: package `network-manager-config-connectivity-debian`).
-  Without NetworkManager `network` is always 0.
-- The budget of a window (`budget`, default 20 s, at most 25 s) stays below the time PowerDevil keeps the phone
-  awake after a wakeup that left the display off (30 s).
+- Time is divided into **ticks** (60 s by default) that lie on the wall clock (full minutes). Every 15th tick is a
+  **large window**.
+- An application asks for the longest time between two runs it accepts and gets the next shorter step of the
+  grid: 1, 3, 5 or 15 ticks (the divisors of 15, so that all steps meet in the large window) or a multiple of the
+  large window. An application with a 5 minute interval runs at every tick whose minute is a multiple of five; no
+  application waits longer than it asked for, and applications with different intervals share their wakeups.
+- How short an interval may be is in the allow list (`interval=<s>`). An application without such an entry runs
+  in the large windows only; ticks cost a wakeup each (a wakeup a minute is roughly half of what the phone
+  otherwise needs asleep), so the short intervals are a right the user gives to single applications. Without such
+  applications the phone is not woken at ticks.
+- A run at a tick has a short budget (3 s by default), one in a large window a longer one (15 s). An application
+  can ask for more time in a run (`Extend`), up to the budget of a large window.
+- **Runs that take too long**: a run without `Done` in its time is cut off, and the interval of the application
+  grows by one step; every run that ends in time takes a step back. The application never loses the large window,
+  and everything is reset when the display comes on. An application that misbehaves cannot keep the phone awake,
+  and an application that is slow for a while (a bad network) is not shut out.
+- **Missed wakeups**: when a tick was missed (the system did not wake, or suspended late), the runs are caught
+  up in the next wakeup, whatever caused it.
+- Applications that use the network get `Run` only once the internet is reachable. While the active connections
+  are the ones the last check confirmed, there is no new check (the applications test their own connection
+  anyway); after a change lulld triggers a connectivity check of NetworkManager (`CheckConnectivity`) and sends
+  `Run` as soon as NetworkManager reports full connectivity. Without it after `network-wait-tick` (1 s, at a tick)
+  or `network-wait` (10 s, in a large window) `Run` comes with `network` 0. NetworkManager reports full
+  connectivity for every connection with a default route when no check URI is configured (Debian: package
+  `network-manager-config-connectivity-debian`). Without NetworkManager `network` is always 0.
+- The budgets stay below the time PowerDevil keeps the phone awake after a wakeup that left the display off (30 s).
 
 Configuration: `/usr/share/lull/lull.conf` (defaults, with all keys explained), overridden key by key by
 `/etc/lull.conf` and `~/.config/lull.conf`.
+
+## Interface
+
+Session bus, service `io.github.masterxq.Lull1` (D-Bus activatable), described with all options in
+[data/io.github.masterxq.Lull1.xml](data/io.github.masterxq.Lull1.xml). Options, grants and the details of a run
+are dictionaries, so that the interface can grow without breaking applications: unknown keys are ignored, a key
+never changes its meaning, a missing key has a documented default; the property `Features` says what the service
+implements.
+
+- `io.github.masterxq.Lull1.Windows.Register(a{sv} options) -> o handle` at `/io/github/masterxq/Lull1`. Options:
+  `interval-s`, `network` (none, wanted, required), `window` (any, large), `packets`, `work-ms`, `name`. The
+  registration ends with `Unregister` or when the caller leaves the bus. Who registers is taken from the systemd
+  unit of the caller; its rights come from the allow list.
+- On the handle (`io.github.masterxq.Lull1.Registration`):
+  - property `Grant` (`a{sv}`): what the application really gets, with `PropertiesChanged`: `interval-s`,
+    `next-run`, `packets`, `exact`, `budget-ms`, `budget-large-ms`, `kept` (connections that stay up in the sleep),
+    `stretch`;
+  - signal `Run(u run, a{sv} info)`, sent only to the owner: `reason` (window, packet, exact, network-change,
+    test), `budget-ms`, `network`, `network-checked`, `awake`, `large`, `exact-id`;
+  - `Done(u run, a{sv} result)`, `Extend(u run, u ms) -> u granted`, `Update(a{sv} options)`,
+    `ScheduleExact(t time, a{sv} options) -> u id`, `CancelExact(u id)`, `Unregister()`.
+- Properties `Features`, `Tick` and `NextWindow` on `/io/github/masterxq/Lull1` (interface `Windows`); `List()`
+  and `Trigger(s app, s reason)` for tools.
+
+Applications in Qt use the client library in [client/](client) instead of the D-Bus calls; it also covers systems
+without lull and a restart of the service. How an application should behave around sleep and runs, with an
+example: [docs/apps.md](docs/apps.md).
+
+`lullctl grants` lists the registrations with what they asked for and got, their last run in time and their
+overruns; `lullctl run <app>` sends an application a run at once.
+
+Tests: `lull-plan-test` runs the grid over simulated days; `tests/windows-test.sh <build directory>` runs lulld
+with the test application `lull-probe` (on the client library, with faults that can be switched on) against fake
+logind, NetworkManager, systemd and PowerDevil on private buses and checks itself; `tests/net-test.sh` and
+`tests/apps-test.sh` print annotated logs for the handling of Wi-Fi around the sleep and of packets.
 
 ## Wi-Fi and system sleep
 
@@ -171,8 +190,8 @@ stays and lulld releases the inhibitor at once.
 
 lulld uses PowerDevil (Plasma):
 
-- `org.kde.Solid.PowerManagement.scheduleWakeup()` for exactly one wakeup, the next window; PowerDevil calls
-  `org.kde.PowerManagement.wakeupCallback` on `/io/github/masterxq/Lull1/wakeup`. The device must report RTC
+- `org.kde.Solid.PowerManagement.scheduleWakeup()` for one wakeup for the next window and one per exact time;
+  PowerDevil calls `org.kde.PowerManagement.wakeupCallback` on `/io/github/masterxq/Lull1/wakeup`. The device must report RTC
   wakeups as `timer` wakeups so that PowerDevil leaves the display off.
 - `org.kde.Solid.PowerManagement.wakeupHandled()` at the end of a dark wakeup lull decides on (its own windows, and
   wakeups by the network with the system part): it ends lull's part of the wakeup (the network, its own scheduled
@@ -183,7 +202,7 @@ lulld uses PowerDevil (Plasma):
   lulld starts its handling of the wakeup once the state after the suspend is reported. `LastWakeup` names the
   kind of the wakeup and the devices of the wakeup sources, from which lulld takes the network interfaces of a
   wakeup by the network. Without this interface lulld freezes nothing and does not block Wi-Fi.
-- logind `PrepareForSleep` to notice resumes for early windows and to act before the suspend (delay inhibitor), a
+- logind `PrepareForSleep` to notice resumes and to act before the suspend (delay inhibitor), a
   block inhibitor while an application handles data that woke the phone, `ListInhibitors` for the inhibitors of
   applications, NetworkManager for the connections and the connectivity check (permission `network-control`,
   granted to active sessions by default; without it lulld relies on the connectivity state NetworkManager keeps

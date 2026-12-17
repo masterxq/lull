@@ -110,9 +110,10 @@ uint NetworkMonitor::connectivity() const
     return dbusProperty(m_system, NmService, NmPath, NmInterface, u"Connectivity"_s).toUInt();
 }
 
-uint NetworkMonitor::kinds() const
+uint NetworkMonitor::active(QString *signature) const
 {
     uint kinds = 0;
+    QStringList paths;
     const auto active = qdbus_cast<QList<QDBusObjectPath>>(
         dbusProperty(m_system, NmService, NmPath, NmInterface, u"ActiveConnections"_s).value<QDBusArgument>());
     for (const QDBusObjectPath &path : active) {
@@ -126,9 +127,28 @@ uint NetworkMonitor::kinds() const
             kinds |= Wifi;
         } else if (type != u"loopback"_s) {
             kinds |= Other;
+        } else {
+            continue;
         }
+        paths << path.path();
+    }
+    if (signature) {
+        paths.sort();
+        *signature = paths.join(u' ');
     }
     return kinds;
+}
+
+uint NetworkMonitor::kinds() const
+{
+    return active(nullptr);
+}
+
+bool NetworkMonitor::settled(uint *kinds)
+{
+    QString signature;
+    *kinds = active(&signature);
+    return *kinds && !m_confirmed.isEmpty() && signature == m_confirmed && connectivity() == NmConnectivityFull;
 }
 
 void NetworkMonitor::checkReachable(int timeoutMs, std::function<void(bool)> done)
@@ -191,6 +211,11 @@ void NetworkMonitor::cancelReachable()
 void NetworkMonitor::finishReachable(bool full)
 {
     m_reachableTimer.stop();
+    if (full) {
+        active(&m_confirmed);
+    } else {
+        m_confirmed.clear();
+    }
     auto done = std::move(m_reachableDone);
     m_reachableDone = nullptr;
     ++m_reachableRequest;
