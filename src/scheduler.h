@@ -278,6 +278,8 @@ private:
     qint64 m_lastLargeTick = 0;
     // applications that do not register are frozen (or will be before the sleep) and get the large window
     bool m_thawAllWanted = false;
+    // applications that were running when the system went to sleep; unset while the display is on
+    std::optional<QSet<QString>> m_asleepApps;
     // fallback timer while awake (monotonic, stops in suspend)
     QTimer m_timer;
     // PowerDevil cookie of the planned wakeup, 0 if none

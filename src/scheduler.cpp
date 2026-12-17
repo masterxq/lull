@@ -488,6 +488,10 @@ bool Scheduler::shadowed(const Registration *registration) const
     if (!registration->internal()) {
         return false;
     }
+    // an application of the allow list that is not running needs no window; the system is not woken for it
+    if (m_asleepApps && !m_asleepApps->contains(registration->appId())) {
+        return true;
+    }
     return std::any_of(m_registrations.cbegin(), m_registrations.cend(), [registration](const Registration *other) {
         return !other->internal() && other->appId() == registration->appId();
     });
@@ -1397,8 +1401,9 @@ void Scheduler::awake()
         m_apps.thawAll();
     }
     // a fresh start for the applications whose runs took too long
-    bool changed = m_thawAllWanted;
+    bool changed = m_thawAllWanted || m_asleepApps.has_value();
     m_thawAllWanted = false;
+    m_asleepApps.reset();
     for (Registration *registration : std::as_const(m_registrations)) {
         if (registration->stretch) {
             registration->stretch = 0;
@@ -1844,13 +1849,21 @@ void Scheduler::onPrepareForSleep(bool sleeping)
             registration->solo = false;
         }
         armDeadline();
-        // the applications that get frozen and do not register run in the large windows
-        if (m_config.thawAll && freezing()) {
+        // what runs now is what can need a window in this sleep: the applications of the allow list among it,
+        // and for the large windows those that get frozen and do not register
+        {
             const auto units = m_apps.units();
-            m_thawAllWanted = std::any_of(units.cbegin(), units.cend(), [this](const Apps::Unit &unit) {
-                const auto allowed = m_apps.allowedFor(unit.appId);
-                return unit.isApp && !(allowed && allowed->always) && !registrationOfUnit(unit.name);
-            });
+            QSet<QString> running;
+            for (const Apps::Unit &unit : units) {
+                running.insert(unit.appId);
+            }
+            m_asleepApps = running;
+            if (m_config.thawAll && freezing()) {
+                m_thawAllWanted = std::any_of(units.cbegin(), units.cend(), [this](const Apps::Unit &unit) {
+                    const auto allowed = m_apps.allowedFor(unit.appId);
+                    return unit.isApp && !(allowed && allowed->always) && !registrationOfUnit(unit.name);
+                });
+            }
         }
         replan();
         beforeSleep();
