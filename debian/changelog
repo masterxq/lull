@@ -1,3 +1,9 @@
+lull (0.2.1) unstable; urgency=medium
+
+  * Sigmo runs every 60 s by default, so its connection stays open through sleep.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Fri, 18 Dec 2026 06:30:00 +0100
+
 lull (0.2.0) unstable; urgency=medium
 
   * Windows on a common grid: ticks of 60 s, a large window every 15 minutes; applications get the next shorter
