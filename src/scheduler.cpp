@@ -46,7 +46,7 @@ constexpr qulonglong MinWakeupLeadS = 2;
 // the fallback timer fires after PowerDevil's wakeup, so that the callback takes the window
 constexpr qint64 TimerLagMs = 2000;
 // a wakeup that comes this much before its tick still counts for it
-constexpr qint64 TickSlackMs = 500;
+constexpr qint64 TickSlackMs = 1000;
 // longest wait for NetworkManager to take a Wi-Fi link down after PrepareForSleep(true)
 constexpr int WifiDownWaitMs = 1500;
 // the window before the system sleeps ends this long before logind stops waiting for the inhibitor
