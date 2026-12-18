@@ -1,3 +1,10 @@
+lull (0.2.3) unstable; urgency=medium
+
+  * A wakeup of its own up to a second before the tick counts for the tick (the RTC alarm comes that early).
+  * Sigmo runs every 60 s by default again; needs the power manager that recognises the early alarm.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Fri, 18 Dec 2026 07:40:00 +0100
+
 lull (0.2.2) unstable; urgency=medium
 
   * Sigmo back to the large window by default: a wakeup of the RTC shortly before the time of a window is not
