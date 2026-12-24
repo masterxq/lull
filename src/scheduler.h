@@ -119,14 +119,19 @@ public:
     uint overruns = 0;
     // realtime (ms since the epoch) of the last run that ended in time, 0 if none
     qint64 lastInTime = 0;
-    // exact times: id -> (seconds since the epoch, cookie of the power manager)
+    // exact times by id
     struct Exact {
+        // the time asked for and the time planned (seconds since the epoch), see Scheduler::planExact()
         qulonglong at = 0;
+        qulonglong wake = 0;
+        // cookie of the power manager and number of the newest request for it
         uint cookie = 0;
+        quint64 request = 0;
     };
     QHash<uint, Exact> exact;
-    // exact times that came while a run was pending
+    // exact times that came and wait for their run, and when the first one of them got it (monotonic ms, 0: none yet)
     QList<uint> exactQueue;
+    qint64 exactSince = 0;
 
 public Q_SLOTS:
     Q_SCRIPTABLE void Done(uint run, const QVariantMap &result);
@@ -174,7 +179,8 @@ public:
     void done(Registration *registration, uint run);
     uint extend(Registration *registration, uint run, uint ms);
     void optionsChanged(Registration *registration);
-    uint scheduleExact(Registration *registration, qulonglong time);
+    // 0 with the reason in error if it is refused
+    uint scheduleExact(Registration *registration, qulonglong time, QString *error);
     void cancelExact(Registration *registration, uint id);
     void unregister(Registration *registration);
 
@@ -240,7 +246,13 @@ private:
     uint keptConnections() const;
     void ownWakeup(int cookie);
     void exactFired(Registration *registration, uint id);
+    bool spacesExact(const QString &appId) const;
+    uint exactGapS() const;
+    void planExact(const QString &appId);
     void requestExact(Registration *registration, uint id);
+    void clearExact(Registration::Exact &exact);
+    void startQueuedExact(Registration *registration);
+    void requeueExact(Registration *registration);
     void takeSleepLock();
     void releaseSleepLock();
     void beforeSleep();
@@ -274,6 +286,9 @@ private:
     uint m_nextId = 1;
     uint m_runId = 0;
     uint m_exactId = 0;
+    quint64 m_exactRequest = 0;
+    // last time runs at exact times came (seconds since the epoch) by application; it outlives the registrations
+    QHash<QString, qulonglong> m_lastExact;
     // connections that stay up in the sleep, for the grants
     uint m_kept = 0;
 

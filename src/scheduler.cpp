@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <limits>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -43,6 +44,8 @@ const auto LogindInterface = u"org.freedesktop.login1.Manager"_s;
 constexpr int ResumeSettleMs = 2000;
 // a wakeup asked of PowerDevil lies at least this far in the future (seconds)
 constexpr qulonglong MinWakeupLeadS = 2;
+// exact times an application may have open at a time, over all its registrations
+constexpr qsizetype MaxExact = 64;
 // the fallback timer fires after PowerDevil's wakeup, so that the callback takes the window
 constexpr qint64 TimerLagMs = 2000;
 // a wakeup that comes this much before its tick still counts for it
@@ -243,9 +246,10 @@ uint Registration::ScheduleExact(qulonglong time, const QVariantMap &)
     if (!fromOwner()) {
         return 0;
     }
-    const uint id = m_scheduler->scheduleExact(this, time);
+    QString error;
+    const uint id = m_scheduler->scheduleExact(this, time, &error);
     if (!id && calledFromDBus()) {
-        sendErrorReply(QDBusError::AccessDenied, u"This application may not ask for runs at exact times"_s);
+        sendErrorReply(QDBusError::AccessDenied, error);
     }
     return id;
 }
@@ -628,15 +632,13 @@ uint Scheduler::Trigger(const QString &app, const QString &reason)
 void Scheduler::unregister(Registration *registration)
 {
     qCInfo(lcWindow).noquote() << "unregistered" << registration->appId() << registration->name;
-    for (auto it = registration->exact.cbegin(); it != registration->exact.cend(); ++it) {
-        if (it->cookie) {
-            auto clear = QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"clearWakeup"_s);
-            clear << int(it->cookie);
-            m_session.call(clear, QDBus::NoBlock);
-        }
+    for (Registration::Exact &exact : registration->exact) {
+        clearExact(exact);
     }
     registration->exact.clear();
+    registration->exactQueue.clear();
     m_registrations.remove(registration->path());
+    planExact(registration->appId());
     m_session.unregisterObject(registration->path());
     m_toRun.removeAll(registration);
     const QString owner = registration->owner();
@@ -1146,10 +1148,7 @@ void Scheduler::runEnded(Registration *registration, bool inTime)
     if (registration->stretch != before) {
         regrant(registration);
     }
-    if (!registration->exactQueue.isEmpty()) {
-        const uint id = registration->exactQueue.takeFirst();
-        soloRun(registration, u"exact"_s, {{u"exact-id"_s, id}});
-    }
+    startQueuedExact(registration);
     armDeadline();
     if (solo) {
         if (!m_windowOpen && registration->stretch != before) {
@@ -1226,6 +1225,7 @@ void Scheduler::endWindow(const char *reason)
     for (Registration *registration : std::as_const(m_toRun)) {
         if (registration->pendingRun && !registration->solo) {
             registration->pendingRun = 0;
+            requeueExact(registration);
         }
     }
     m_toRun.clear();
@@ -1247,78 +1247,242 @@ void Scheduler::endWindow(const char *reason)
     tryFinishWake();
 }
 
-uint Scheduler::scheduleExact(Registration *registration, qulonglong time)
+uint Scheduler::scheduleExact(Registration *registration, qulonglong time, QString *error)
 {
     const auto allowed = rightsOf(registration);
     if (!allowed || !(allowed->exact || allowed->always)) {
+        *error = u"This application may not ask for runs at exact times"_s;
         return 0;
     }
+    const QString appId = registration->appId();
+    qsizetype open = 0;
+    for (const Registration *other : std::as_const(m_registrations)) {
+        if (!other->internal() && other->appId() == appId) {
+            open += other->exact.size() + other->exactQueue.size();
+        }
+    }
+    if (open >= MaxExact) {
+        qCWarning(lcWindow).noquote() << appId << "has" << open << "exact times open, no more";
+        *error = u"Too many exact times"_s;
+        return 0;
+    }
+    // a time in the past is now; the upper limit keeps the times in milliseconds within their type
+    const qulonglong at = std::clamp<qulonglong>(time, qulonglong(now() / 1000), qulonglong(std::numeric_limits<qint64>::max() / 2000));
     const uint id = ++m_exactId;
-    registration->exact.insert(id, {time, 0});
-    requestExact(registration, id);
+    registration->exact.insert(id, {.at = at});
+    planExact(appId);
     return id;
+}
+
+// The user decides about an application with an entry in the allow list; exact times of all others are spaced.
+bool Scheduler::spacesExact(const QString &appId) const
+{
+    return !m_apps.allowedFor(appId);
+}
+
+// Exact times do not get around the shortest interval an application without an entry may have.
+uint Scheduler::exactGapS() const
+{
+    const uint interval = m_config.registered.interval;
+    return std::max(interval ? interval : m_config.grid.largeS(), m_config.grid.tickS);
+}
+
+// Plans the exact times of an application, over all its registrations. Between two wakeups for them lies at least
+// the shortest interval: the first time is kept exactly, times that follow within the interval come together at its
+// end. So times further apart than that are always exact, equal times come together, and none comes later than an
+// interval. A time planned differently than before is asked of the power manager again.
+void Scheduler::planExact(const QString &appId)
+{
+    struct Entry {
+        Registration *registration;
+        uint id;
+        qulonglong at;
+    };
+    QList<Entry> entries;
+    for (Registration *registration : std::as_const(m_registrations)) {
+        if (registration->internal() || registration->appId() != appId) {
+            continue;
+        }
+        for (auto it = registration->exact.cbegin(); it != registration->exact.cend(); ++it) {
+            entries << Entry{registration, it.key(), it->at};
+        }
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.at != b.at ? a.at < b.at : a.id < b.id;
+    });
+    const bool spaced = spacesExact(appId);
+    const uint gap = exactGapS();
+    // the clock was set back: what lies in the future does not count
+    qulonglong last = m_lastExact.value(appId);
+    if (last > qulonglong(now() / 1000) + gap) {
+        last = 0;
+    }
+    qulonglong slot = 0;
+    for (const Entry &entry : std::as_const(entries)) {
+        qulonglong wake = entry.at;
+        if (spaced) {
+            if (!slot || entry.at > slot) {
+                slot = last ? std::max(entry.at, last + gap) : entry.at;
+                last = slot;
+            }
+            wake = slot;
+        }
+        Registration::Exact &exact = entry.registration->exact[entry.id];
+        if (exact.wake == wake) {
+            continue;
+        }
+        clearExact(exact);
+        exact.wake = wake;
+        requestExact(entry.registration, entry.id);
+    }
+}
+
+void Scheduler::clearExact(Registration::Exact &exact)
+{
+    if (exact.cookie) {
+        auto clear = QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"clearWakeup"_s);
+        clear << int(exact.cookie);
+        m_session.call(clear, QDBus::NoBlock);
+        exact.cookie = 0;
+    }
 }
 
 // every exact time is a wakeup of its own at the power manager
 void Scheduler::requestExact(Registration *registration, uint id)
 {
-    const qulonglong at = std::max<qulonglong>(registration->exact.value(id).at, qulonglong(now() / 1000) + MinWakeupLeadS);
+    Registration::Exact &exact = registration->exact[id];
+    const quint64 request = exact.request = ++m_exactRequest;
+    const qulonglong at = std::max<qulonglong>(exact.wake, qulonglong(now() / 1000) + MinWakeupLeadS);
     auto msg = QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"scheduleWakeup"_s);
     msg << Service << QDBusObjectPath(WakeupPath) << at;
     auto *watcher = new QDBusPendingCallWatcher(m_session.asyncCall(msg), this);
     const QPointer<Registration> guard(registration);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, guard, id](QDBusPendingCallWatcher *watcher) {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, guard, id, request](QDBusPendingCallWatcher *watcher) {
         watcher->deleteLater();
         const QDBusPendingReply<uint> reply = *watcher;
+        const bool current = guard && m_registrations.contains(guard->path()) && guard->exact.contains(id)
+            && guard->exact.value(id).request == request;
         if (reply.isError()) {
             qCWarning(lcWindow) << "no wakeup for an exact time, PowerDevil:" << reply.error().message();
+            if (current) {
+                // asked for again when the times are planned next
+                guard->exact[id].wake = 0;
+            }
             return;
         }
-        if (!guard || !m_registrations.contains(guard->path()) || !guard->exact.contains(id)) {
+        if (!current) {
             auto clear = QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"clearWakeup"_s);
             clear << int(reply.value());
             m_session.call(clear, QDBus::NoBlock);
             return;
         }
-        guard->exact[id].cookie = reply.value();
-        qCInfo(lcWindow).noquote() << "exact time" << id << "for" << guard->appId() << "at"
-                                   << when(qint64(guard->exact.value(id).at) * 1000);
+        Registration::Exact &exact = guard->exact[id];
+        exact.cookie = reply.value();
+        const QString asked = exact.wake > exact.at ? u"(asked for %1)"_s.arg(when(qint64(exact.at) * 1000)) : QString();
+        qCInfo(lcWindow).noquote() << "exact time" << id << "for" << guard->appId() << "at" << when(qint64(exact.wake) * 1000)
+                                   << asked;
     });
 }
 
 void Scheduler::cancelExact(Registration *registration, uint id)
 {
-    const auto it = registration->exact.constFind(id);
-    if (it == registration->exact.cend()) {
+    registration->exactQueue.removeAll(id);
+    const auto it = registration->exact.find(id);
+    if (it == registration->exact.end()) {
         return;
     }
-    if (it->cookie) {
-        auto clear = QDBusMessage::createMethodCall(PowerDevilService, PowerDevilPath, PowerDevilInterface, u"clearWakeup"_s);
-        clear << int(it->cookie);
-        m_session.call(clear, QDBus::NoBlock);
-    }
+    clearExact(*it);
     registration->exact.erase(it);
-    registration->exactQueue.removeAll(id);
+    planExact(registration->appId());
 }
 
 void Scheduler::exactFired(Registration *registration, uint id)
 {
-    registration->exact.remove(id);
+    const QString appId = registration->appId();
+    const qulonglong slot = registration->exact.value(id).wake;
     if (m_wake.active) {
         m_wake.managed = true;
         if (m_wake.clock.elapsed() < ResumeSettleMs) {
             if (WakeEntry *entry = m_log->current()) {
                 entry->kind = u"window"_s;
                 entry->source = u"exact"_s;
-                entry->app = registration->appId();
+                entry->app = appId;
             }
         }
     } else {
         m_ownWakeupPending = true;
     }
-    if (!soloRun(registration, u"exact"_s, {{u"exact-id"_s, id}})) {
+    // this wakeup is for all exact times of the application planned for it
+    QList<Registration *> due;
+    if (spacesExact(appId)) {
+        const uint gap = exactGapS();
+        const qulonglong t = qulonglong(now() / 1000);
+        m_lastExact.removeIf([t, gap](const auto &it) {
+            return it.value() + gap < t;
+        });
+        // a wakeup a moment late (it was asked for on short notice) does not put off the next one
+        m_lastExact.insert(appId, t > slot + MinWakeupLeadS ? t : slot);
+        for (Registration *other : std::as_const(m_registrations)) {
+            if (other->internal() || other->appId() != appId) {
+                continue;
+            }
+            QList<uint> ids;
+            for (auto it = other->exact.begin(); it != other->exact.end();) {
+                if (it->wake > slot) {
+                    ++it;
+                    continue;
+                }
+                if (it.key() != id) {
+                    clearExact(*it);
+                }
+                ids << it.key();
+                it = other->exact.erase(it);
+            }
+            if (!ids.isEmpty()) {
+                std::sort(ids.begin(), ids.end());
+                other->exactQueue << ids;
+                due << other;
+            }
+        }
+        qCInfo(lcWindow).noquote() << "exact times of" << appId << "due";
+    } else {
+        registration->exact.remove(id);
         registration->exactQueue << id;
+        due << registration;
     }
+    for (Registration *other : std::as_const(due)) {
+        other->exactSince = 0;
+        startQueuedExact(other);
+    }
+    planExact(appId);
+}
+
+// The exact times that came get their runs one after another. Spaced ones share the time of a large window, so that
+// many of them do not add up: what is left then comes with the next wakeup for them.
+void Scheduler::startQueuedExact(Registration *registration)
+{
+    if (registration->pendingRun || registration->exactQueue.isEmpty()) {
+        return;
+    }
+    if (!registration->exactSince) {
+        registration->exactSince = std::max<qint64>(1, m_clock.elapsed());
+    } else if (spacesExact(registration->appId()) && m_clock.elapsed() - registration->exactSince >= m_config.budgetMs) {
+        requeueExact(registration);
+        return;
+    }
+    soloRun(registration, u"exact"_s, {{u"exact-id"_s, registration->exactQueue.takeFirst()}});
+}
+
+void Scheduler::requeueExact(Registration *registration)
+{
+    if (registration->exactQueue.isEmpty()) {
+        return;
+    }
+    const QList<uint> ids = std::exchange(registration->exactQueue, {});
+    for (uint id : ids) {
+        registration->exact.insert(id, {.at = qulonglong(now() / 1000)});
+    }
+    planExact(registration->appId());
 }
 
 // A delay inhibitor lets lulld act between PrepareForSleep(true) and the suspend; it is released as soon as there
@@ -1887,6 +2051,8 @@ void Scheduler::onPrepareForSleep(bool sleeping)
         for (Registration *registration : std::as_const(m_registrations)) {
             registration->pendingRun = 0;
             registration->solo = false;
+            // exact times that waited for it wake the system again
+            requeueExact(registration);
         }
         armDeadline();
         // what runs now is what can need a window in this sleep: the applications of the allow list among it,

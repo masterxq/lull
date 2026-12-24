@@ -9,7 +9,8 @@
 //     -x <n>        every n-th run is never answered
 //     -c <n>        exit in the n-th run without answering
 //     -e <s>        ask for more time once per slow run: <s> seconds
-//     -a <s>        a run at an exact time, <s> seconds from now
+//     -a <s>        a run at an exact time, <s> seconds from now; may be given several times
+//     -r            asks for the next exact time, right now, in every run at an exact time
 //     -u            set the interval only after the client was created
 //     -l <name>     label
 // Prints one line per event with the wall clock time.
@@ -38,8 +39,9 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     QStringList args = app.arguments().mid(1);
     Lull::Options options;
-    int workMs = 300, slowEvery = 0, slowMs = 0, hangEvery = 0, crashAt = 0, extendS = 0, exactS = 0;
-    bool late = false;
+    int workMs = 300, slowEvery = 0, slowMs = 0, hangEvery = 0, crashAt = 0, extendS = 0;
+    QList<int> exactS;
+    bool late = false, repeat = false;
     while (!args.isEmpty()) {
         const QString arg = args.takeFirst();
         if (arg == u"-n"_s) {
@@ -63,7 +65,9 @@ int main(int argc, char **argv)
         } else if (arg == u"-e"_s && !args.isEmpty()) {
             extendS = args.takeFirst().toInt();
         } else if (arg == u"-a"_s && !args.isEmpty()) {
-            exactS = args.takeFirst().toInt();
+            exactS << args.takeFirst().toInt();
+        } else if (arg == u"-r"_s) {
+            repeat = true;
         } else if (arg == u"-u"_s) {
             late = true;
         } else if (arg == u"-l"_s && !args.isEmpty()) {
@@ -108,6 +112,9 @@ int main(int argc, char **argv)
                      run.large ? u" large"_s : QString())
             + (last ? u" gap %1 s"_s.arg((now - last + 500) / 1000) : QString()));
         last = now;
+        if (repeat && run.reason == u"exact"_s) {
+            client.scheduleExact(QDateTime::currentDateTime());
+        }
         if (crashAt && runs == crashAt) {
             say(u"exits in the run"_s);
             _exit(3);
@@ -128,10 +135,13 @@ int main(int argc, char **argv)
             client.done(run);
         });
     });
-    if (exactS) {
+    if (!exactS.isEmpty()) {
         QTimer::singleShot(500, &app, [&client, exactS] {
-            const uint id = client.scheduleExact(QDateTime::currentDateTime().addSecs(exactS));
-            say(u"exact time %1 in %2 s"_s.arg(id).arg(exactS));
+            const QDateTime now = QDateTime::currentDateTime();
+            for (int seconds : exactS) {
+                const uint id = client.scheduleExact(now.addSecs(seconds));
+                say(u"exact time %1 in %2 s"_s.arg(id).arg(seconds));
+            }
         });
     }
     return app.exec();

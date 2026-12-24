@@ -314,6 +314,52 @@ expect 7 "run at the exact time" 'Clock: .*run [0-9]+ exact budget 3000'
 mark
 app Thief -a 2 0
 expect 6 "without the right the time comes from a timer of the application" 'Thief: .*run [0-9]+ exact \(fallback\)'
+mark
+app Clock2 -w 50 -a 10 -a 2 -a 2 -a 6 0
+expect 4 "an application without an entry in the allow list may as well" 'Clock2: .*run [0-9]+ exact budget 3000'
+expect 12 "times an interval apart come when asked for, in any order" 'lulld: .*exact time [0-9]+ for org.example.Clock2 at'
+sleep 9
+n=$(count 'Clock2: .*run [0-9]+ exact budget')
+[ "$n" = 4 ] && echo "ok      and all of them, two at the same time" || { echo "FAILED  and all of them ($n of 4)"; FAILED=1; }
+n=$(count 'lulld: .*exact times of org.example.Clock2 due')
+[ "$n" = 3 ] && echo "ok      in one wakeup" || { echo "FAILED  in one wakeup ($n for 3 times)"; FAILED=1; }
+absent "none is put off" 'exact time [0-9]+ for org.example.Clock2 at .*asked for'
+mark
+app Greedy -w 50 -r -a 1 0
+app_in Greedy Greedy2 -w 50 -r -a 2 0
+sleep 14
+n=$(count 'lulld: .*exact times of org.example.Greedy due')
+[ "$n" -ge 3 ] && [ "$n" -le 4 ] && echo "ok      asking again and again gives a run per interval, also with two registrations ($n in 14 s)" \
+	|| { echo "FAILED  asking again and again gives a run per interval ($n in 14 s)"; FAILED=1; }
+expect 1 "the second registration gets its runs in the same wakeups" 'Greedy2: .*run [0-9]+ exact budget'
+expect 5 "a run just now" 'lulld: .*exact times of org.example.Greedy due'
+kill "$PID_Greedy" "$PID_Greedy2"
+expect 2 "both leave" 'lulld: .*unregistered org.example.Greedy Greedy2'
+mark
+app_in Greedy Greedy3 -w 50 -r -a 0 0
+expect 3 "a new registration does not start afresh" 'exact time [0-9]+ for org.example.Greedy at .*asked for'
+kill "$PID_Greedy3"
+mark
+app Hang -x 1 -a 3 -a 3 0
+expect 9 "a run at an exact time without an answer" 'lulld: .*Hang no answer after [0-9]+ ms'
+expect 1 "takes the time of the second one at the same time, which is put off" 'exact time [0-9]+ for org.example.Hang at .*asked for'
+expect 6 "and comes then" 'Hang: .*run [0-9]+ exact .* gap [45] s'
+kill "$PID_Hang"
+mark
+app Cut -w 1500 -a 3 -a 3 0
+expect 6 "a run at an exact time" 'Cut: .*run [0-9]+ exact budget'
+call Sleep true
+expect 2 "cut by the sleep: the one that waited for it is planned again" 'exact time [0-9]+ for org.example.Cut at .*asked for'
+call Wake rtc
+call Sleep false
+expect 6 "and comes" 'Cut: .*run [0-9]+ exact .* gap [34] s'
+kill "$PID_Cut"
+mark
+# shellcheck disable=SC2046
+app Many $(printf -- '-a 500 %.0s' $(seq 65)) 0
+expect 5 "the number of open times is limited" 'lulld: .*org.example.Many has 64 exact times open'
+kill "$PID_Many" "$PID_Clock2"
+sed -i '/Greedy/d; /Hang/d; /Cut/d; /Many/d; /Clock2/d' "$R/units"
 
 echo "--- an application that exits in its run"
 mark
