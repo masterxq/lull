@@ -256,7 +256,7 @@ private:
     void endWake();
     void onPacket(const PacketReports::Packet &packet);
     void laterPacket(const PacketReports::Packet &packet);
-    bool packetRun(const Apps::Unit &unit);
+    bool packetRuns(const Apps::Unit &unit);
     void startWork(const QString &unit, const QString &cgroup, const QString &appId, std::optional<AppWork::Socket> socket,
                    Work kind, int idleMs, int limitMs);
     void pollWork();

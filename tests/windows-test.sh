@@ -108,6 +108,24 @@ app() { # <id> <probe arguments>
 		"$BUILD/lull-probe" -l "$id" "$@"
 	eval "PID_$id=$LAST"
 }
+# another process in the unit of an application, with a registration of its own
+app_in() { # <id> <label> <probe arguments>
+	local id=$1 label=$2; shift 2
+	run "$label" sh -c 'mkdir -p "$0/proc/$$" && echo "0::$1" > "$0/proc/$$/cgroup" && shift && exec "$@"' "$R" \
+		"$LULL_USER_CGROUP/app.slice/app-org.example.$id@autostart.service" "$BUILD/lull-probe" -l "$label" "$@"
+	eval "PID_$label=$LAST"
+}
+packet() { # <id>: a packet for the application wakes the system out of a sleep of its own
+	# after a tick that is followed by another one: right before a large window the wakeup would take that along
+	sleep "$(date +%s.%N | awk '{ p = $1 % 12; print (p < 0.8 ? 0.8 : p < 4.8 ? 4.8 : 12.8) - p }')"
+	call Sleep true
+	sleep 0.7
+	mark
+	call Wake wifi
+	call Sleep false
+	sleep 0.2
+	call Packet "'wlan0'" "'$LULL_USER_CGROUP/app.slice/app-org.example.$1@autostart.service'"
+}
 MARK=0
 mark() { MARK=$(wc -l < "$LOG"); }
 # expect <seconds> <what> <extended regex>: a line after the mark matches within the time
@@ -156,7 +174,7 @@ unit Dialer > /dev/null
 echo "--- what is granted"
 mark
 app Messenger -N -p 6
-app Mail -N -u 4
+app Mail -N -p -u 4
 app Slow -x 1 4
 expect 5 "an interval is rounded down to the grid (6 s asked, 4 s tick)" 'Messenger: .*grant interval 4 s packets 1'
 expect 5 "limited by its entry in the allow list: the large window (options set while registering)" 'Mail: .*grant interval 12 s packets 0'
@@ -217,16 +235,36 @@ expect 3 "and counts as done when idle" 'lulld: .*org.example.Other done after [
 expect 3 "the wakeup ends after the large window" 'pd: wakeupHandled'
 
 echo "--- a packet for a registered application"
-until_tick 0.8
-call Sleep true
-sleep 0.7
-mark
-call Wake wifi
-call Sleep false
-sleep 0.2
-call Packet "'wlan0'" "'$LULL_USER_CGROUP/app.slice/app-org.example.Messenger@autostart.service'"
+packet Messenger
 expect 3 "run for the packet" 'Messenger: .*run [0-9]+ packet budget 3000'
 expect 3 "the wakeup ends when it is done" 'pd: wakeupHandled'
+app Push -p -w 200 0
+for n in 1 2 3; do app_in Push "Quiet$n" 0; done
+app_in Push PushToo -p -w 900 0
+expect 3 "several registrations in one unit" 'PushToo: .*grant interval 0 s packets 1'
+packet Push
+expect 3 "an application without an entry in the allow list is thawed for its packet" 'systemd: thaw app-org.example.Push'
+expect 3 "and gets a run" 'Push: .*run [0-9]+ packet budget 3000'
+expect 3 "every registration of the unit that asked for packets gets one" 'PushToo: .*run [0-9]+ packet budget 3000'
+sleep 0.3
+absent "the wakeup goes on while one is at work" 'pd: wakeupHandled'
+expect 3 "and ends when all are done" 'pd: wakeupHandled'
+absent "a registration that did not ask for packets gets none" 'Quiet[0-9]: .*run [0-9]+ packet'
+kill "$PID_Push" "$PID_PushToo"
+expect 3 "the registrations that asked for packets leave" 'lulld: .*unregistered org.example.Push PushToo'
+packet Push
+expect 3 "nobody asked for packets: the application stays frozen" 'for org.example.Push after [0-9]+ ms: application not allowed'
+absent "really" 'thaw app-org.example.Push'
+kill "$PID_Quiet1" "$PID_Quiet2" "$PID_Quiet3"
+sed -i '/Push/d' "$R/units"
+packet Other
+expect 3 "a packet for an application that does not register" 'for org.example.Other after [0-9]+ ms: application not allowed'
+packet Blocked
+expect 3 "a packet for a blocked application that asked for packets" 'for org.example.Blocked after [0-9]+ ms: application not allowed'
+expect 3 "lets the system sleep again" 'pd: wakeupHandled'
+absent "no run for it" 'Blocked: .*run [0-9]+ packet'
+packet Mail
+expect 3 "a packet for an application whose entry does not have packets" 'for org.example.Mail after [0-9]+ ms: application not allowed'
 
 echo "--- a wakeup that never came: the runs are caught up in the next wakeup"
 call Sleep true
@@ -242,7 +280,7 @@ expect 3 "overdue run in a wakeup for something else" 'lulld: .*window [0-9]+ \(
 expect 3 "the application runs" 'Messenger: .*run [0-9]+ window'
 call Drop false
 call Sleep true
-expect 3 "frozen again for the next sleep" 'systemd: freeze app-org.example.Mail'
+expect 3 "frozen again for the next sleep" 'systemd: freeze app-org.example.Messenger'
 mark
 call Sleep false
 expect 2 "resume with the display on: everything thawed" 'lulld: .*display on: applications thawed'
@@ -258,6 +296,8 @@ mark
 until_tick 1
 expect 2 "a new connection is checked before the run" 'network: connectivity check \(full\)'
 expect 2 "run with the network confirmed" 'Messenger: .*run [0-9]+ window budget [0-9]+ network 1 checked'
+# the next tick is not a large window, which waits longer
+until_tick 0.5 large
 call Net none
 call Net reconnect
 mark

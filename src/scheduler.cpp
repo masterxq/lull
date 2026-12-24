@@ -461,8 +461,10 @@ bool Scheduler::mayRunForPackets(const Apps::Unit &unit) const
     if (const auto allowed = m_apps.allowedFor(unit.appId)) {
         return allowed->forPackets();
     }
-    const Registration *registration = registrationOfUnit(unit.name);
-    return registration && registration->wantsPackets && m_config.registered.forPackets();
+    return m_config.registered.forPackets() && !unit.name.isEmpty()
+        && std::any_of(m_registrations.cbegin(), m_registrations.cend(), [&unit](const Registration *registration) {
+               return !registration->internal() && registration->unit() == unit.name && registration->wantsPackets;
+           });
 }
 
 // Shortest interval an application may have; without one of its own the large window, if all applications run in it
@@ -1622,18 +1624,23 @@ void Scheduler::endWake()
     releaseWakeLock();
 }
 
-// A registered application that asked for it gets a run for data that woke the system, if it may.
-bool Scheduler::packetRun(const Apps::Unit &unit)
+// A registered application that asked for it gets a run for data that woke the system, if it may. The packet names
+// the unit, not which of its registrations the data is for: all that asked for packets get a run, and the wakeup
+// lasts until all are done.
+bool Scheduler::packetRuns(const Apps::Unit &unit)
 {
-    Registration *registration = registrationOfUnit(unit.name);
-    if (!registration || !registration->wantsPackets) {
+    if (unit.name.isEmpty() || !mayRunForPackets(unit)) {
         return false;
     }
-    if (!mayRunForPackets(unit)) {
-        return false;
+    bool any = false;
+    for (Registration *registration : std::as_const(m_registrations)) {
+        if (!registration->internal() && registration->unit() == unit.name && registration->wantsPackets) {
+            // one that is busy with a run reads what is there anyway
+            soloRun(registration, u"packet"_s);
+            any = true;
+        }
     }
-    soloRun(registration, u"packet"_s);
-    return true;
+    return any;
 }
 
 // The packet that woke the system decides: a frozen application that may not run now is no receiver (the system
@@ -1689,7 +1696,7 @@ void Scheduler::onPacket(const PacketReports::Packet &packet)
         if (entry) {
             entry->outcome = u"application"_s;
         }
-        if (packetRun(unit)) {
+        if (packetRuns(unit)) {
             qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << receiver << "after" << after << "ms: run";
             return;
         }
@@ -1701,7 +1708,7 @@ void Scheduler::onPacket(const PacketReports::Packet &packet)
     if (entry) {
         entry->outcome = u"service"_s;
     }
-    if (packetRun(unit)) {
+    if (packetRuns(unit)) {
         qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << receiver << "after" << after << "ms: run";
         return;
     }
@@ -1731,7 +1738,7 @@ void Scheduler::laterPacket(const PacketReports::Packet &packet)
         if (!mayRunForPackets(unit)) {
             return;
         }
-        if (packetRun(unit)) {
+        if (packetRuns(unit)) {
             return;
         }
         qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << unit.appId << "after"
@@ -1739,7 +1746,7 @@ void Scheduler::laterPacket(const PacketReports::Packet &packet)
         startWork(unit.name, packet.cgroup, unit.appId, socket, {}, int(m_config.idleMs), int(m_config.busyLimitMs));
         return;
     }
-    if (packetRun(unit)) {
+    if (packetRuns(unit)) {
         return;
     }
     // A service is never frozen and reads what arrives by itself. Only a wakeup by the network waits for it: there
