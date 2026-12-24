@@ -46,6 +46,8 @@ NetworkMonitor::NetworkMonitor(const QDBusConnection &system, QObject *parent)
     , m_system(system)
 {
     m_reachableTimer.setSingleShot(true);
+    // a coarse timer may be 5 % early
+    m_reachableTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_reachableTimer, &QTimer::timeout, this, [this] {
         finishReachable(false);
     });

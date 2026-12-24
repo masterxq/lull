@@ -303,7 +303,7 @@ call Net reconnect
 mark
 until_tick 2
 expect 2 "no answer of the check: run after the short wait, without network" 'Messenger: .*run [0-9]+ window budget [0-9]+ network 0'
-expect 1 "the wait at a tick is short" 'lulld: .*no reachable network after (9[0-9][0-9]|[13][0-9][0-9][0-9]) ms'
+expect 1 "the wait at a tick is short" 'lulld: .*no reachable network after 1[0-9][0-9][0-9] ms'
 call Net full
 
 echo "--- an exact time"
