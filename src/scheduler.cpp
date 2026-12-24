@@ -76,6 +76,19 @@ QString when(qint64 ms)
 {
     return QDateTime::fromMSecsSinceEpoch(ms).toString(u"HH:mm:ss"_s);
 }
+
+// The rights a key of the configuration gives. Words that are no right are reported and give nothing.
+Apps::Allowed rights(const QSettings &settings, const QString &file, const QString &key)
+{
+    // a value with commas is read as a list
+    const QString value = settings.value(key).toStringList().join(u',');
+    QStringList unknown;
+    const Apps::Allowed allowed = Apps::Allowed::parse(value, &unknown);
+    if (!unknown.isEmpty() || value.trimmed().isEmpty()) {
+        qCWarning(lcWindow).noquote() << file + u": "_s + key + u": not understood, ignored: \""_s + unknown.join(u", "_s) + u'"';
+    }
+    return allowed;
+}
 }
 
 Config Config::load()
@@ -115,22 +128,21 @@ Config Config::load()
         config.packetWaitMs = uint(settings.value(u"packet-wait"_s, config.packetWaitMs / 1000.0).toDouble() * 1000);
         if (settings.contains(u"registered"_s)) {
             // "no" leaves nothing but the large windows
-            bool none = false;
-            config.registered = Apps::Allowed::parse(settings.value(u"registered"_s).toStringList().join(u','), &none);
-            // never frozen is only for single applications
-            config.registered.always = false;
+            config.registered = rights(settings, file, u"registered"_s);
+            if (config.registered.always) {
+                qCWarning(lcWindow).noquote() << file + u": registered: \"always\" is only for single applications, ignored"_s;
+                config.registered.always = false;
+            }
         }
         settings.endGroup();
         settings.beginGroup(u"allow"_s);
         const QStringList ids = settings.childKeys();
         for (const QString &id : ids) {
-            // a value with commas is read as a list
-            bool remove = false;
-            const Apps::Allowed allowed = Apps::Allowed::parse(settings.value(id).toStringList().join(u','), &remove);
-            if (remove) {
+            if (settings.value(id).toString().trimmed() == u"default"_s) {
+                // what an earlier file says does not count: the application is one without an entry
                 config.allowed.remove(id);
             } else {
-                config.allowed.insert(id, allowed);
+                config.allowed.insert(id, rights(settings, file, id));
             }
         }
     }

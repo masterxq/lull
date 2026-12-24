@@ -18,7 +18,7 @@ WORK=$(mktemp -d)
 LOG=$WORK/log
 : > "$LOG"
 export LULL_TEST_ROOT="$WORK/root" XDG_STATE_HOME="$WORK/state" LULL_CONF="$WORK/lull.conf" XDG_DATA_DIRS="$WORK/share" \
-	XDG_DATA_HOME="$WORK/home" LULL_USER_CGROUP=/user.slice/user-1000.slice/user@1000.service
+	XDG_DATA_HOME="$WORK/home" HOME="$WORK/user" LULL_USER_CGROUP=/user.slice/user-1000.slice/user@1000.service
 PIDS=""
 FAILED=0
 cleanup() {
@@ -54,6 +54,13 @@ unit() { # <application id>: a running unit of it, prints its cgroup
 	printf '[Desktop Entry]\nType=Application\nName=%s\n' "$1" > "$WORK/share/applications/org.example.$1.desktop"
 	echo "$LULL_USER_CGROUP/app.slice/$name"
 }
+# an earlier file: LULL_CONF is read after it
+mkdir -p "$HOME/.config"
+cat > "$HOME/.config/lull.conf" <<CONF
+[allow]
+org.example.Free=no
+org.example.Blocked=packets,interval=4,exact
+CONF
 cat > "$LULL_CONF" <<CONF
 [windows]
 tick=4
@@ -75,6 +82,9 @@ org.example.Mail=interval=12
 org.example.Thief=interval=12
 org.example.Clock=exact
 org.example.Dialer=always
+org.example.Blocked=no
+org.example.Free=default
+org.example.Typo=packets,intervall=4,exakt
 CONF
 
 SYSBUS=$(dbus-daemon --session --fork --print-address=1 --print-pid=1 | {
@@ -139,6 +149,7 @@ run fake python3 -u "$TESTS/fake-desktop.py"
 expect 5 "fake services up" 'fake: ready'
 start_lulld
 expect 5 "lulld up" 'lulld: .*tick 4 s, large window every 12 s'
+expect 1 "words the configuration does not know are reported" 'lulld: .*org.example.Typo: not understood, ignored: "intervall=4, exakt"'
 unit Other > /dev/null
 unit Dialer > /dev/null
 
@@ -155,6 +166,8 @@ expect 5 "a registered application without an entry gets what it asks for" 'Free
 kill "$PID_Free"
 expect 3 "and leaves" 'lulld: .*unregistered org.example.Free'
 sed -i '/Free/d' "$R/units"
+app Blocked -N -p 6
+expect 5 "an application blocked with \"no\" gets the large window only" 'Blocked: .*grant interval 12 s packets 0 exact 0'
 
 echo "--- runs on the grid, runs that take too long"
 expect 14 "run at a tick, budget of a tick" 'Messenger: .*run [0-9]+ window budget 1500 network 1'

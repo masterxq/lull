@@ -40,7 +40,8 @@ public:
 
         // may run for data that woke the system
         bool forPackets() const { return always || packets; }
-        static Allowed parse(const QString &value, bool *remove);
+        // the words it does not know are left in unknown
+        static Allowed parse(const QString &value, QStringList *unknown);
     };
 
     struct Unit {
