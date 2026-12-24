@@ -37,7 +37,8 @@
                         the connections changed, and sends a run with reason network-change right before the
                         system sleeps when Wi-Fi disconnects for the sleep, to move connections to what is left.
         window (s):     "any" (default) or "large": only in the large windows.
-        packets (b):    a run when data for the application wakes the system, if it may (default false).
+        packets (b):    a run when data for the application wakes the system, if it may (default false). Every
+                        registration of the application that sets it gets one.
         work-ms (u):    usual duration of the work, a hint (default 0: unknown).
         name (s):       a label for logs and statistics.
       @handle: object of this registration (interface io.github.masterxq.Lull1.Registration)
@@ -125,7 +126,10 @@
       <arg name="options" type="a{sv}" direction="in"/>
     </method>
     <!-- A run with reason exact at @time (seconds since the epoch), also from the system sleep; for alarms and
-         reminders. Needs the right for it (Grant.exact), else the call fails. @options is reserved. -->
+         reminders. Needs the right for it (Grant.exact), else the call fails, as it does with 64 times open. For an
+         application without an entry in the section [allow] a time that follows another one, of any of its
+         registrations, within the shortest interval it may have comes at the end of that interval. @options is
+         reserved. -->
     <method name="ScheduleExact">
       <arg name="time" type="t" direction="in"/>
       <arg name="options" type="a{sv}" direction="in"/>

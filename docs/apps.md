@@ -36,7 +36,7 @@ connect(lull, &Lull::Client::grantChanged, this, [this, lull] {
   case, but never use it when lull is there (`Lull::Client::managed()`): wakeups lull does not know about are not
   aligned with the others and break the idea of one wakeup for all.
 - Do not schedule wakeups yourself (for example through the power manager) while registered. For a run at an exact
-  time (an alarm) there is `scheduleExact`, which needs the right for it.
+  time (an alarm) there is `scheduleExact`; the grant says whether you may (`exact`).
 - An application that does not register is not lost: in the large window (every 15 minutes by default) lull thaws
   every frozen application until it is idle. It gets no signal, though, and cannot say when it is done.
 
@@ -50,6 +50,11 @@ need and no more; every short interval costs battery. The grant tells you the ou
   step of the grid (a tick is 60 s by default, the steps are 1, 3, 5 and 15 minutes and multiples of 15), but not
   less than the limits allow. 0 means no regular runs at all.
 - `packets`: whether data for you wakes you. If not, you learn of new data in your next run.
+- `exact`: whether you may ask for runs at exact times. They keep to the shortest interval you may have (a minute by
+  default), over all your registrations: the first one comes exactly, times that follow within the interval come
+  together at its end, times further apart are not touched. Two times at the same second come one after the other in
+  the same wakeup. At most 64 may be open; ask for the next ones, not for a whole year. An application that needs exact
+  times closer together needs `exact` in the allow list.
 - `kept`: which connections usually stay up while the phone sleeps. Without Wi-Fi in it, a connection over Wi-Fi
   is gone with the sleep.
 - Examples: a messenger that wants a keepalive every 85 s and gets 60 s keeps its connection open and pings in
@@ -63,8 +68,8 @@ need and no more; every short interval costs battery. The grant tells you the ou
   more with `extend` when you see that you need it, up to the budget of a large window.
 - A run without `done` in its time is cut off: the phone sleeps, you are frozen and go on in your next run. Your
   interval then grows by one step, and shrinks by one step after 15 minutes without another long run. A slow
-  network costs you a few minutes, not your place: you never lose the large window, and everything is reset when the display
-  comes on.
+  network costs you a few minutes, not your place: you never lose the large window, and everything is reset when the
+  display comes on.
 - So: bound every network operation by the time you have left, and call `done` also when the work failed.
 
 ## Frozen while the display is off
@@ -118,10 +123,12 @@ of any window, and the display stays off.
 
 - With the system part of lull (`lull-system`), lull knows which socket received the data. If your application
   registered with the option `packets` and got it (`packets` in the grant), it is thawed and gets a run with
-  reason `packet`: read the data, handle it, call `done`. An application of the allow list without the option is thawed as well; lull keeps the phone
-  awake until it looks done: it read the data, uses no CPU for a moment (1.5 s by default) and holds no sleep
-  inhibitor; at most 20 s by default. If your application may not, it stays frozen and the phone sleeps again
-  at once; you read the data in your next run or when the display is on.
+  reason `packet`: read the data, handle it, call `done`. lull knows the application, not which of its registrations
+  the data is for: with several, each that asked for `packets` gets a run, and the phone stays awake until all are
+  done. An application that has `packets` in the allow list but did not register for them is thawed as well; lull
+  keeps the phone awake until it looks done: it read the data, uses no CPU for a moment (1.5 s by default) and holds
+  no sleep inhibitor; at most 20 s by default. If your application may not, it stays frozen and the phone sleeps
+  again at once; you read the data in your next run or when the display is on.
 - Read the data right away. If handling it takes longer, take a suspend inhibition while you work: logind
   `Inhibit("sleep", <name>, <why>, "block")` and close the returned file descriptor when done, or
   `Inhibit(<name>, <why>)` of `org.freedesktop.PowerManagement.Inhibit` (object `/org/freedesktop/PowerManagement/Inhibit`)

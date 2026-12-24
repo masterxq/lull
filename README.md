@@ -29,11 +29,11 @@ The source of the drawing is [docs/architecture.html](docs/architecture.html).
 
 ## Status
 
-Implemented: the shared windows on a common grid with a client library for applications, the handling of Wi-Fi
-around system sleep, freezing of applications in wakeups that leave the display off with an allow list, the
-attribution of the packets that wake the phone and the wake statistics (session service `lulld`, system service
-`lull-system`). Freezing hidden applications while the phone is
-in use, closing connections, wake filters in the hardware and the wake budget are not implemented yet.
+Implemented: the shared windows on a common grid with a client library for applications, the handling of Wi-Fi around
+system sleep, freezing of applications in wakeups that leave the display off except for those that registered or are
+on an allow list, the attribution of the packets that wake the phone and the wake statistics (session service `lulld`,
+system service `lull-system`). Freezing hidden applications while the phone is in use, closing connections, wake
+filters in the hardware and the wake budget are not implemented yet.
 
 ## Applications while the display is off
 
@@ -47,20 +47,26 @@ services of the session and are never frozen, nor is anything outside the sessio
   (it would hold up every suspend), and not at all while it holds a block inhibitor.
 - **Registered applications** get what they ask for (an interval, runs for data, exact times) within the limits of
   the system: the key `registered` of the configuration, by default everything down to a run a minute. Registering is
-  enough, no setup per application.
+  enough, no setup per application. Exact times keep to the shortest interval as well: the first one is exact, those
+  that follow within the interval come together at its end (at most a minute late by default).
 - **Allow list** (section `[allow]` of the configuration, by desktop entry id), a list of rights for a single
   application, which replaces that key for it, also to limit it (`interval=900`):
   `always` is never frozen (the dialer, the SMS application and their services by default); `packets` is thawed
   for the data that wakes the phone for it; `interval=<s>` is the shortest interval between its runs, without it
-  an application runs in the large windows only; `exact` allows runs at exact times (alarms).
+  an application runs in the large windows only; `exact` allows runs at exact times (alarms), as close together as
+  the application asks for; `no` is an entry without rights: the large windows only, whatever the application asks
+  for. `default` takes back the entry of an earlier file. An application that is limited this way is not locked in:
+  the entry holds for the systemd unit it runs in.
 - **Everybody in the large window** (`thaw-all`, on by default): every 15 minutes all frozen applications run
-  until they are idle, also those without an entry in the allow list and those that know nothing of lull. Mail,
+  until they are idle, also those that know nothing of lull or are blocked in the allow list. Mail,
   calendars and messengers keep working without any setup, only less often. The phone wakes for these windows
   only while an application is frozen.
 - **Data that wakes the phone**: the system part tells lulld which socket received the first packet after a wakeup
-  by the network. An allowed application is thawed and the phone stays awake (block inhibitor) until it is done; a
+  by the network. An application that may run for it (registered with `packets`, or on the allow list with it) is
+  thawed and the phone stays awake (block inhibitor) until it is done, with several registrations until all that
+  asked for packets are; a
   service gets the time to read the data; a packet for an application that may not run, or no packet at all, lets
-  the phone sleep again at once. Allowed applications and services that receive further packets while lulld holds
+  the phone sleep again at once. Such applications and services that receive further packets while lulld holds
   the wakeup up (on any interface) get their time as well.
 - **Done** without registration means: the unit used no CPU for `idle` seconds, holds no sleep inhibitor and left
   no unread data on the socket of the packet; at most `busy-limit` seconds. A notification sound that is still
@@ -77,8 +83,8 @@ a socket after the system slept, with the cgroup of the socket; the cgroup names
 system bus (`Watch()`) get a `Packet` signal per network interface and cgroup, described in
 [data/io.github.masterxq.Lull1.System.xml](data/io.github.masterxq.Lull1.System.xml); the cgroups of other users
 stay unnamed. The program needs a kernel with `CONFIG_CGROUP_BPF` and `CONFIG_SOCK_CGROUP_DATA` (5.12 or newer, for
-atomic operations and `bpf_link`); without the system part lulld attributes nothing, thaws the allowed applications
-on every wakeup by the network and leaves the end of the wakeup to the power manager.
+atomic operations and `bpf_link`); without the system part lulld attributes nothing, thaws all applications that may
+run for data on every wakeup by the network and leaves the end of the wakeup to the power manager.
 
 Which source woke the system lulld reads itself from the event counters of the kernel wakeup sources
 (`/sys/class/wakeup`): a source on a network device, or on the parent device of network devices without sources of
@@ -111,9 +117,10 @@ by data, a call or the user), runs that are overdue or due soon happen then inst
   large window. An application with a 5 minute interval runs at every tick whose minute is a multiple of five; no
   application waits longer than it asked for, and applications with different intervals share their wakeups.
 - How short an interval may be is a setting of the system (`registered`, or the entry of the application in the
-  allow list). Ticks cost a wakeup each (a wakeup a minute is roughly half of what the phone otherwise needs
-  asleep), shared by all applications that run at them: an application asks for a short interval only when it needs
-  it. Without such applications the phone is not woken at ticks.
+  allow list). Ticks cost a wakeup each, shared by all applications that run at them: on one phone a wakeup a minute
+  with a messenger added 1 to 2 mA to the 8.4 to 8.8 mA it needs asleep over Wi-Fi; over mobile data it can be a
+  multiple of that. An application asks for a short interval only when it needs it. Without such applications the
+  phone is not woken at ticks.
 - A run at a tick has a short budget (3 s by default), one in a large window a longer one (15 s). An application
   can ask for more time in a run (`Extend`), up to the budget of a large window.
 - **Runs that take too long**: a run without `Done` in its time is cut off, and the interval of the application
@@ -132,7 +139,8 @@ by data, a call or the user), runs that are overdue or due soon happen then inst
 - The budgets stay below the time PowerDevil keeps the phone awake after a wakeup that left the display off (30 s).
 
 Configuration: `/usr/share/lull/lull.conf` (defaults, with all keys explained), overridden key by key by
-`/etc/lull.conf` and `~/.config/lull.conf`.
+`/etc/lull.conf` and `~/.config/lull.conf`. It is read when lulld starts (`systemctl --user restart lull`); words it
+does not know are reported in the log.
 
 ## Interface
 
