@@ -113,6 +113,13 @@ Config Config::load()
         config.busyLimitMs = settings.value(u"busy-limit"_s, config.busyLimitMs / 1000).toUInt() * 1000;
         config.serviceIdleMs = uint(settings.value(u"service-idle"_s, config.serviceIdleMs / 1000.0).toDouble() * 1000);
         config.packetWaitMs = uint(settings.value(u"packet-wait"_s, config.packetWaitMs / 1000.0).toDouble() * 1000);
+        if (settings.contains(u"registered"_s)) {
+            // "no" leaves nothing but the large windows
+            bool none = false;
+            config.registered = Apps::Allowed::parse(settings.value(u"registered"_s).toStringList().join(u','), &none);
+            // never frozen is only for single applications
+            config.registered.always = false;
+        }
         settings.endGroup();
         settings.beginGroup(u"allow"_s);
         const QStringList ids = settings.childKeys();
@@ -428,11 +435,29 @@ uint Scheduler::keptConnections() const
     return kinds;
 }
 
-// Shortest interval an application may have: from the allow list; without an entry there the large window, if all
-// applications run in it anyway.
+std::optional<Apps::Allowed> Scheduler::rightsOf(const Registration *registration) const
+{
+    if (const auto allowed = m_apps.allowedFor(registration->appId())) {
+        return allowed;
+    }
+    return registration->internal() ? std::nullopt : std::optional(m_config.registered);
+}
+
+// Without an entry in the allow list only an application that registered and asked for it runs for packets.
+bool Scheduler::mayRunForPackets(const Apps::Unit &unit) const
+{
+    if (const auto allowed = m_apps.allowedFor(unit.appId)) {
+        return allowed->forPackets();
+    }
+    const Registration *registration = registrationOfUnit(unit.name);
+    return registration && registration->wantsPackets && m_config.registered.forPackets();
+}
+
+// Shortest interval an application may have; without one of its own the large window, if all applications run in it
+// anyway.
 uint Scheduler::minIntervalS(const Registration *registration) const
 {
-    const auto allowed = m_apps.allowedFor(registration->appId());
+    const auto allowed = rightsOf(registration);
     if (allowed && allowed->always) {
         return m_config.grid.tickS;
     }
@@ -444,7 +469,7 @@ uint Scheduler::minIntervalS(const Registration *registration) const
 
 QVariantMap Scheduler::grantOf(const Registration *registration) const
 {
-    const auto allowed = m_apps.allowedFor(registration->appId());
+    const auto allowed = rightsOf(registration);
     const Plan::Grid &grid = m_config.grid;
     QVariantMap grant;
     grant.insert(u"interval-s"_s, registration->ticks * grid.tickS);
@@ -1210,7 +1235,7 @@ void Scheduler::endWindow(const char *reason)
 
 uint Scheduler::scheduleExact(Registration *registration, qulonglong time)
 {
-    const auto allowed = m_apps.allowedFor(registration->appId());
+    const auto allowed = rightsOf(registration);
     if (!allowed || !(allowed->exact || allowed->always)) {
         return 0;
     }
@@ -1542,8 +1567,7 @@ void Scheduler::startWake()
             // ends the wakeup
             const auto units = m_apps.units();
             for (const Apps::Unit &unit : units) {
-                const auto allowed = m_apps.allowedFor(unit.appId);
-                if (m_apps.isFrozen(unit.name) && allowed && allowed->forPackets()) {
+                if (m_apps.isFrozen(unit.name) && mayRunForPackets(unit)) {
                     m_apps.thaw(unit.name);
                 }
             }
@@ -1593,8 +1617,7 @@ bool Scheduler::packetRun(const Apps::Unit &unit)
     if (!registration || !registration->wantsPackets) {
         return false;
     }
-    const auto allowed = m_apps.allowedFor(registration->appId());
-    if (!allowed || !allowed->forPackets()) {
+    if (!mayRunForPackets(unit)) {
         return false;
     }
     soloRun(registration, u"packet"_s);
@@ -1642,8 +1665,7 @@ void Scheduler::onPacket(const PacketReports::Packet &packet)
     const AppWork::Socket socket{packet.family, packet.protocol, packet.localPort, packet.remotePort};
     const qint64 after = m_wake.clock.elapsed();
     if (unit.isApp) {
-        const auto allowed = m_apps.allowedFor(unit.appId);
-        if (!allowed || !allowed->forPackets()) {
+        if (!mayRunForPackets(unit)) {
             qCInfo(lcWindow).noquote() << "packet on" << packet.interface << "for" << receiver << "after" << after
                                        << "ms: application not allowed to run now";
             if (entry) {
@@ -1694,8 +1716,7 @@ void Scheduler::laterPacket(const PacketReports::Packet &packet)
     }
     const AppWork::Socket socket{packet.family, packet.protocol, packet.localPort, packet.remotePort};
     if (unit.isApp) {
-        const auto allowed = m_apps.allowedFor(unit.appId);
-        if (!allowed || !allowed->forPackets()) {
+        if (!mayRunForPackets(unit)) {
             return;
         }
         if (packetRun(unit)) {

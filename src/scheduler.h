@@ -55,7 +55,9 @@ struct Config {
     uint serviceIdleMs = 300;
     // after a wakeup by the network, longest wait for the first packet that reaches a socket (milliseconds)
     uint packetWaitMs = 1500;
-    // applications that run while the display is off: section [allow]
+    // what a registered application without an entry in the section [allow] may have: all it asks for
+    Apps::Allowed registered{.packets = true, .interval = 1, .exact = true};
+    // applications with rights of their own: section [allow]
     QHash<QString, Apps::Allowed> allowed;
 
     static Config load();
@@ -209,6 +211,9 @@ private:
         bool window = false;
     };
 
+    // the entry of the user for the application, else what the system allows applications that register
+    std::optional<Apps::Allowed> rightsOf(const Registration *registration) const;
+    bool mayRunForPackets(const Apps::Unit &unit) const;
     uint minIntervalS(const Registration *registration) const;
     void regrant(Registration *registration, bool announce = true);
     void regrantAll();

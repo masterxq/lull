@@ -45,7 +45,11 @@ services of the session and are never frozen, nor is anything outside the sessio
   the systemd user manager). They stay frozen in wakeups that leave the display off and are thawed as soon as a
   display is on. An application that still holds a sleep inhibitor of logind is frozen only after it released it
   (it would hold up every suspend), and not at all while it holds a block inhibitor.
-- **Allow list** (section `[allow]` of the configuration, by desktop entry id), a list of rights per application:
+- **Registered applications** get what they ask for (an interval, runs for data, exact times) within the limits of
+  the system: the key `registered` of the configuration, by default everything down to a run a minute. Registering is
+  enough, no setup per application.
+- **Allow list** (section `[allow]` of the configuration, by desktop entry id), a list of rights for a single
+  application, which replaces that key for it, also to limit it (`interval=900`):
   `always` is never frozen (the dialer, the SMS application and their services by default); `packets` is thawed
   for the data that wakes the phone for it; `interval=<s>` is the shortest interval between its runs, without it
   an application runs in the large windows only; `exact` allows runs at exact times (alarms).
@@ -106,10 +110,10 @@ by data, a call or the user), runs that are overdue or due soon happen then inst
   grid: 1, 3, 5 or 15 ticks (the divisors of 15, so that all steps meet in the large window) or a multiple of the
   large window. An application with a 5 minute interval runs at every tick whose minute is a multiple of five; no
   application waits longer than it asked for, and applications with different intervals share their wakeups.
-- How short an interval may be is in the allow list (`interval=<s>`). An application without such an entry runs
-  in the large windows only; ticks cost a wakeup each (a wakeup a minute is roughly half of what the phone
-  otherwise needs asleep), so the short intervals are a right the user gives to single applications. Without such
-  applications the phone is not woken at ticks.
+- How short an interval may be is a setting of the system (`registered`, or the entry of the application in the
+  allow list). Ticks cost a wakeup each (a wakeup a minute is roughly half of what the phone otherwise needs
+  asleep), shared by all applications that run at them: an application asks for a short interval only when it needs
+  it. Without such applications the phone is not woken at ticks.
 - A run at a tick has a short budget (3 s by default), one in a large window a longer one (15 s). An application
   can ask for more time in a run (`Extend`), up to the budget of a large window.
 - **Runs that take too long**: a run without `Done` in its time is cut off, and the interval of the application
@@ -141,7 +145,7 @@ implements.
 - `io.github.masterxq.Lull1.Windows.Register(a{sv} options) -> o handle` at `/io/github/masterxq/Lull1`. Options:
   `interval-s`, `network` (none, wanted, required), `window` (any, large), `packets`, `work-ms`, `name`. The
   registration ends with `Unregister` or when the caller leaves the bus. Who registers is taken from the systemd
-  unit of the caller; its rights come from the allow list.
+  unit of the caller; its rights come from the configuration.
 - On the handle (`io.github.masterxq.Lull1.Registration`):
   - property `Grant` (`a{sv}`): what the application really gets, with `PropertiesChanged`: `interval-s`,
     `next-run`, `packets`, `exact`, `budget-ms`, `budget-large-ms`, `kept` (connections that stay up in the sleep),

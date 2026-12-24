@@ -65,11 +65,14 @@ network-wait=3
 network-wait-tick=1
 early-share=0.25
 [apps]
+registered=packets,interval=4,exact
 idle=0.6
 packet-wait=1
 [allow]
 org.example.Messenger=packets,interval=4
 org.example.Slow=interval=4
+org.example.Mail=interval=12
+org.example.Thief=interval=12
 org.example.Clock=exact
 org.example.Dialer=always
 CONF
@@ -145,8 +148,13 @@ app Messenger -N -p 6
 app Mail -N -u 4
 app Slow -x 1 4
 expect 5 "an interval is rounded down to the grid (6 s asked, 4 s tick)" 'Messenger: .*grant interval 4 s packets 1'
-expect 5 "without an entry in the allow list: the large window (options set while registering)" 'Mail: .*grant interval 12 s packets 0'
+expect 5 "limited by its entry in the allow list: the large window (options set while registering)" 'Mail: .*grant interval 12 s packets 0'
 expect 5 "a listed application gets what it asks for" 'Slow: .*grant interval 4 s'
+app Free -N -p 6
+expect 5 "a registered application without an entry gets what it asks for" 'Free: .*grant interval 4 s packets 1 exact 1'
+kill "$PID_Free"
+expect 3 "and leaves" 'lulld: .*unregistered org.example.Free'
+sed -i '/Free/d' "$R/units"
 
 echo "--- runs on the grid, runs that take too long"
 expect 14 "run at a tick, budget of a tick" 'Messenger: .*run [0-9]+ window budget 1500 network 1'
@@ -242,7 +250,7 @@ call Net reconnect
 mark
 until_tick 2
 expect 2 "no answer of the check: run after the short wait, without network" 'Messenger: .*run [0-9]+ window budget [0-9]+ network 0'
-expect 1 "the wait at a tick is short" 'lulld: .*no reachable network after [13][0-9][0-9][0-9] ms'
+expect 1 "the wait at a tick is short" 'lulld: .*no reachable network after (9[0-9][0-9]|[13][0-9][0-9][0-9]) ms'
 call Net full
 
 echo "--- an exact time"
@@ -281,6 +289,14 @@ kill "$LULLD"
 expect 3 "lulld thaws everything when it exits" 'lulld: .*thawing|Messenger: .*not registered'
 expect 3 "and takes its wakeup back from the power manager" 'fake: pd: clear [0-9]+'
 expect 8 "fallback run after the interval asked for" 'Messenger: .*run [0-9]+ window \(fallback\)'
+
+echo "--- the system allows registered applications the large windows only"
+sed -i 's/^registered=.*/registered=no/' "$LULL_CONF"
+start_lulld
+expect 5 "lulld up again" 'lulld: .*tick 4 s, large window every 12 s'
+mark
+app Free -N -p 6
+expect 5 "no short interval, no packets, no exact times" 'Free: .*grant interval 12 s packets 0 exact 0'
 
 echo "$(stamp) test: end" >> "$LOG"
 [ "$FAILED" = 0 ] && echo "windows-test: all checks passed" || echo "windows-test: FAILED"

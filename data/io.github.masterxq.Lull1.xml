@@ -20,8 +20,8 @@
   rules cannot be kept.
 
   Who an application is, and with it what it may do, is taken from the systemd unit of the process that registers
-  (app-<desktop entry id>...), not from what it says about itself. The rights are the user's allow list (section
-  [allow] of the configuration).
+  (app-<desktop entry id>...), not from what it says about itself. It gets what it asks for within
+  the limits of the configuration (key registered, or its own entry in the section [allow]).
 -->
 <node>
   <interface name="io.github.masterxq.Lull1.Windows">

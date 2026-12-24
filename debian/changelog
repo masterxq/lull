@@ -1,3 +1,10 @@
+lull (0.2.4) unstable; urgency=medium
+
+  * An application that registers gets what it asks for, down to a run a minute, without an entry in the allow
+    list; the key registered sets the limits.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Thu, 24 Dec 2026 07:20:00 +0100
+
 lull (0.2.3) unstable; urgency=medium
 
   * A wakeup of its own up to a second before the tick counts for the tick (the RTC alarm comes that early).

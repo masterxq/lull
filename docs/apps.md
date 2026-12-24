@@ -42,13 +42,13 @@ connect(lull, &Lull::Client::grantChanged, this, [this, lull] {
 
 ## What you get
 
-What an application may do is the user's decision (the allow list), not the application's. The grant tells you the
-outcome; do not assume, read it:
+You get what you ask for, within the limits of the system: the key `registered` of the configuration (by default
+everything down to a run a minute), or an entry of the user for your application in the allow list. Ask for what you
+need and no more; every short interval costs battery. The grant tells you the outcome; do not assume, read it:
 
 - `interval-s`: how often you really run. You ask for the longest time you can accept and get the next shorter
   step of the grid (a tick is 60 s by default, the steps are 1, 3, 5 and 15 minutes and multiples of 15), but not
-  less than the allow list gives you. Without an entry there you run in the large windows only, however little you
-  asked for. 0 means no regular runs at all.
+  less than the limits allow. 0 means no regular runs at all.
 - `packets`: whether data for you wakes you. If not, you learn of new data in your next run.
 - `kept`: which connections usually stay up while the phone sleeps. Without Wi-Fi in it, a connection over Wi-Fi
   is gone with the sleep.
@@ -72,8 +72,9 @@ outcome; do not assume, read it:
 - Before the phone sleeps, lull freezes the applications (units of `app.slice` with a desktop entry in the launcher).
   They stay frozen while the phone wakes up briefly with the display off and run again when a display is on. A frozen
   application gets neither CPU time nor timers; data for it waits in the socket.
-- An application runs while the display is off only when the allow list of the user names it, and then only when it
-  is its turn: data that woke the phone for it, its window. A registered application is thawed for its `Run`.
+- An application runs while the display is off only when it is its turn: data that woke the phone for it, its window. A
+  registered application is thawed for its `Run`. One that does not register needs an entry in the allow list for
+  more than the large window.
 - Release a delay inhibitor of logind quickly after `PrepareForSleep(true)`: lull freezes an application only after it
   released it, and the phone sleeps only then.
 - Daemons that must react at any time (calls, alarms) run as services without a desktop entry in the launcher; those
@@ -115,11 +116,11 @@ outcome; do not assume, read it:
 Incoming data on a connection kept open in the sleep (Wi-Fi with wake-on-WLAN, mobile data) wakes the phone outside
 of any window, and the display stays off.
 
-- With the system part of lull (`lull-system`), lull knows which socket received the data. If your application is
-  allowed (`packets` in the grant) and registered with the option `packets`, it is thawed and gets a run with
-  reason `packet`: read the data, handle it, call `done`. Without the option lull thaws it and keeps the phone
+- With the system part of lull (`lull-system`), lull knows which socket received the data. If your application
+  registered with the option `packets` and got it (`packets` in the grant), it is thawed and gets a run with
+  reason `packet`: read the data, handle it, call `done`. An application of the allow list without the option is thawed as well; lull keeps the phone
   awake until it looks done: it read the data, uses no CPU for a moment (1.5 s by default) and holds no sleep
-  inhibitor; at most 20 s by default. If your application is not allowed, it stays frozen and the phone sleeps again
+  inhibitor; at most 20 s by default. If your application may not, it stays frozen and the phone sleeps again
   at once; you read the data in your next run or when the display is on.
 - Read the data right away. If handling it takes longer, take a suspend inhibition while you work: logind
   `Inhibit("sleep", <name>, <why>, "block")` and close the returned file descriptor when done, or
