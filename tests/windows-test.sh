@@ -5,7 +5,7 @@
 # that do not register, runs for packets and at exact times, missed wakeups, the network check, a restart of lulld.
 #   tests/windows-test.sh <build directory> [-v]
 # Checks itself: prints one line per check and exits with 1 if one failed; -v prints the log of all parts.
-# The grid is 4 s with a large window every 12 s, so that the run takes about 100 s.
+# The grid is 4 s with a large window every 12 s, so that the run takes about four minutes.
 set -eu
 export LC_ALL=C.UTF-8
 if [ "${1:-}" != --inner ]; then
@@ -396,6 +396,21 @@ expect 5 "lulld up again" 'lulld: .*tick 4 s, large window every 12 s'
 mark
 app Free -N -p 6
 expect 5 "no short interval, no packets, no exact times" 'Free: .*grant interval 12 s packets 0 exact 0'
+packet Free
+expect 3 "a packet for an application that asked for packets in vain" 'for org.example.Free after [0-9]+ ms: application not allowed'
+kill "$PID_Free"
+
+echo "--- the shipped configuration"
+kill "$LULLD"
+sleep 0.5
+cp "$TESTS/../data/lull.conf" "$HOME/.config/lull.conf"
+unset LULL_CONF
+mark
+start_lulld
+expect 5 "lulld takes it" 'lulld: .*tick 60 s, large window every 900 s'
+absent "and understands all of it" 'not understood|ignored'
+app Free -N -p 85
+expect 5 "an application without an entry gets a run a minute, packets and exact times" 'Free: .*grant interval 60 s packets 1 exact 1'
 
 echo "$(stamp) test: end" >> "$LOG"
 [ "$FAILED" = 0 ] && echo "windows-test: all checks passed" || echo "windows-test: FAILED"
