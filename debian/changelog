@@ -1,3 +1,11 @@
+lull (0.2.5) unstable; urgency=medium
+
+  * A wakeup right after the system went to sleep again is no longer missed when the wake state of the wakeup
+    before comes late.
+  * Client library: an application that starts lulld is registered once, not twice.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Tue, 29 Dec 2026 01:53:11 +0100
+
 lull (0.2.4) unstable; urgency=medium
 
   * An application that registers gets what it asks for, down to a run a minute, without an entry in the allow
