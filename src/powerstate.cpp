@@ -145,6 +145,7 @@ void PowerState::apply(const QVariantMap &properties)
         m_lastWakeup.sources = stringList(wakeup.value(u"sources"_s));
         m_lastWakeup.names = stringList(wakeup.value(u"names"_s));
         m_lastWakeup.cookies = uintList(wakeup.value(u"cookies"_s));
+        m_lastWakeup.boottimeUs = wakeup.value(u"boottime"_s).toULongLong();
     }
     Q_EMIT changed();
 }
