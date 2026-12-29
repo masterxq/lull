@@ -1,3 +1,11 @@
+lull (0.2.7) unstable; urgency=medium
+
+  * A wakeup right after the system went to sleep again is no longer missed when the wake state of the wakeup
+    before comes late.
+  * Client library: an application that starts lulld is registered once, not twice.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Fri, 01 Jan 2027 21:00:00 +0100
+
 lull (0.2.6) unstable; urgency=medium
 
   * After a restart of the power manager the planned wakeups are asked for again; until something else woke the
