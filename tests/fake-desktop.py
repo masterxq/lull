@@ -11,6 +11,8 @@
 # Control (interface io.github.masterxq.LullTest on /org/freedesktop/login1, system bus):
 #   Sleep(b)                      emit PrepareForSleep, the wake state of PowerDevil follows: Suspending, then
 #                                 Dark after Wake, else Awake
+#   Resleep(u ms)                 a resume (a wakeup if Wake came before) and the next sleep at once: both signals of
+#                                 logind come before the wake states of PowerDevil, Suspending follows ms later
 #   Wake(s source)                the next resume is a wakeup by rtc or wifi (its device below LULL_TEST_ROOT)
 #   StateDelay(u ms)              the wake state after the next resume comes ms after PrepareForSleep(false)
 #   Display(b on)                 the wake state becomes Awake or Dark
@@ -92,6 +94,19 @@ class Logind(dbus.service.Object):
                 GLib.timeout_add(delay, lambda: pd.resume() and False)
             else:
                 pd.resume()
+
+    @dbus.service.method("io.github.masterxq.LullTest", in_signature="u")
+    def Resleep(self, ms):
+        log("PrepareForSleep(False), PrepareForSleep(True)")
+        resumed = pd.boottime()
+        self.PrepareForSleep(False)
+        self.PrepareForSleep(True)
+
+        def state():
+            pd.resume(resumed)
+            GLib.timeout_add(int(ms), lambda: pd.set_state(2, "external") and False)
+            return False
+        GLib.timeout_add(50, state)
 
     @dbus.service.method("io.github.masterxq.LullTest", in_signature="s")
     def Wake(self, source):
@@ -229,9 +244,15 @@ class PowerDevil(dbus.service.Object):
         self.bus, self.cookie, self.timers = bus, 0, {}
         self.state, self.reason, self.seq = 1, "display-off", 1
         self.types, self.sources, self.names, self.next_wakeup = 0, [], [], None
+        self.woke = 0
         self.drop = False
 
-    def resume(self):
+    @staticmethod
+    def boottime():
+        return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1000
+
+    def resume(self, at=None):
+        self.woke = at or self.boottime()
         if self.next_wakeup == "rtc":
             self.types, self.sources, self.names = 1, [ROOT + "/sys/devices/platform/rtc"], ["rtc"]
         elif self.next_wakeup == "wifi":
@@ -249,7 +270,8 @@ class PowerDevil(dbus.service.Object):
                                 "LastWakeup": dbus.Dictionary({"types": dbus.UInt32(self.types),
                                                                "sources": dbus.Array(self.sources, signature="s"),
                                                                "names": dbus.Array(self.names, signature="s"),
-                                                               "cookies": dbus.Array([], signature="u")},
+                                                               "cookies": dbus.Array([], signature="u"),
+                                                               "boottime": dbus.UInt64(self.woke)},
                                                               signature="sv")}, signature="sv")
 
     def set_state(self, state, reason):

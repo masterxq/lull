@@ -27,6 +27,7 @@ public:
         QStringList sources; // sysfs paths of the devices of the wakeup sources
         QStringList names; // names of the wakeup sources
         QList<uint> cookies; // scheduled wakeups that fired with it
+        quint64 boottimeUs = 0; // CLOCK_BOOTTIME when the power manager saw the resume, 0 if it does not tell
     };
 
     explicit PowerState(const QDBusConnection &session, QObject *parent = nullptr);

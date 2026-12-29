@@ -63,10 +63,10 @@ constexpr int WorkPollMs = 250;
 // a holder of a delay inhibitor is frozen once it released it, checked this often before the suspend
 constexpr int FreezeRetryMs = 100;
 
-quint64 monotonicUs()
+quint64 clockUs(clockid_t clock)
 {
     timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(clock, &ts);
     return quint64(ts.tv_sec) * 1000000 + quint64(ts.tv_nsec) / 1000;
 }
 
@@ -1582,8 +1582,12 @@ void Scheduler::onPowerState()
     if (m_power.state() == PowerState::State::Suspending) {
         return;
     }
-    // the power manager may report the resume before logind
-    if (m_asleep && m_power.sequence() != m_sleepSequence) {
+    if (m_asleep) {
+        // still about the wakeup before this sleep, or about nothing new
+        if (!resumeReported()) {
+            return;
+        }
+        // the power manager may report the resume before logind
         resumed();
     }
     startWakeWhenKnown();
@@ -2034,7 +2038,8 @@ void Scheduler::onPrepareForSleep(bool sleeping)
         m_wakePending = false;
         m_earlyPackets.clear();
         m_firedCookies.clear();
-        m_sleepUs = monotonicUs();
+        m_sleepUs = clockUs(CLOCK_MONOTONIC);
+        m_sleepBoottimeUs = clockUs(CLOCK_BOOTTIME);
         m_asleep = true;
         m_sleepSequence = m_power.sequence();
         m_preparingSleep = true;
@@ -2079,6 +2084,20 @@ void Scheduler::onPrepareForSleep(bool sleeping)
     startWakeWhenKnown();
 }
 
+// Whether the wake state is the one after the last PrepareForSleep(true). The reports of logind and of the power
+// manager come over two buses and in no order between them: when the system goes to sleep again right after a resume,
+// the state of that resume may come after the PrepareForSleep(true) of the next sleep. Its time tells them apart.
+bool Scheduler::resumeReported() const
+{
+    if (m_power.state() == PowerState::State::Suspending) {
+        return false;
+    }
+    if (const quint64 resumeUs = m_power.lastWakeup().boottimeUs) {
+        return resumeUs > m_sleepBoottimeUs;
+    }
+    return m_power.sequence() != m_sleepSequence;
+}
+
 // The resume, from logind or from the wake state of the power manager, whichever comes first
 void Scheduler::resumed()
 {
@@ -2110,7 +2129,7 @@ void Scheduler::startWakeWhenKnown()
     if (!m_wakePending) {
         return;
     }
-    if (m_power.available() && (m_power.sequence() == m_sleepSequence || m_power.state() == PowerState::State::Suspending)) {
+    if (m_power.available() && !resumeReported()) {
         return;
     }
     m_wakePending = false;
