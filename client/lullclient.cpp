@@ -95,6 +95,12 @@ void Client::registerNow()
         watcher->deleteLater();
         const QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         if (request != m_registering) {
+            // Registered twice: the call that started the service is answered after the service appeared on the bus
+            // and was registered with again. Nobody would answer the runs of this registration.
+            if (!reply.isError() && reply.value().path() != m_path) {
+                m_bus.call(QDBusMessage::createMethodCall(Service, reply.value().path(), RegistrationInterface, u"Unregister"_s),
+                           QDBus::NoBlock);
+            }
             return;
         }
         if (reply.isError()) {

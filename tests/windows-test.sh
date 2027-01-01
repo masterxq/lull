@@ -9,7 +9,14 @@
 set -eu
 export LC_ALL=C.UTF-8
 if [ "${1:-}" != --inner ]; then
-	exec dbus-run-session -- "$0" --inner "$(cd "${1:?build directory}" && pwd)" "${2:-}"
+	# a service directory of its own, so that nothing but the test starts a lulld
+	SERVICES=$(mktemp -d)
+	export SERVICES
+	sed "s|<standard_session_servicedirs */>|<servicedir>$SERVICES</servicedir>|" /usr/share/dbus-1/session.conf > "$SERVICES/session.conf"
+	status=0
+	dbus-run-session --config-file="$SERVICES/session.conf" -- "$0" --inner "$(cd "${1:?build directory}" && pwd)" "${2:-}" || status=$?
+	rm -rf "$SERVICES"
+	exit "$status"
 fi
 BUILD=$2
 VERBOSE=${3:-}
@@ -22,6 +29,7 @@ export LULL_TEST_ROOT="$WORK/root" XDG_STATE_HOME="$WORK/state" LULL_CONF="$WORK
 PIDS=""
 FAILED=0
 cleanup() {
+	[ ! -e "$WORK/lulld.pid" ] || PIDS="$PIDS $(cat "$WORK/lulld.pid")"
 	for p in $PIDS; do kill "$p" 2>/dev/null || true; done
 	wait 2>/dev/null || true
 	[ -z "$VERBOSE" ] && [ "$FAILED" = 0 ] || cat "$LOG"
@@ -163,6 +171,18 @@ start_lulld() {
 	LULLD=$LAST
 }
 
+# from now on lulld is started by the bus, for whoever calls it first
+start_lulld_by_bus() {
+	cat > "$SERVICES/lull.service" <<CONF
+[D-BUS Service]
+Name=io.github.masterxq.Lull1
+Exec=/bin/sh -c 'echo \$\$ > "$WORK/lulld.pid"; exec "$BUILD/lulld" >> "$LOG" 2>&1'
+CONF
+	dbus-update-activation-environment LULL_TEST_ROOT XDG_STATE_HOME XDG_DATA_DIRS XDG_DATA_HOME HOME LULL_USER_CGROUP \
+		DBUS_SYSTEM_BUS_ADDRESS
+	gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.ReloadConfig > /dev/null
+}
+
 run fake python3 -u "$TESTS/fake-desktop.py"
 expect 5 "fake services up" 'fake: ready'
 start_lulld
@@ -265,6 +285,24 @@ expect 3 "lets the system sleep again" 'pd: wakeupHandled'
 absent "no run for it" 'Blocked: .*run [0-9]+ packet'
 packet Mail
 expect 3 "a packet for an application whose entry does not have packets" 'for org.example.Mail after [0-9]+ ms: application not allowed'
+
+echo "--- asleep again right after a wakeup, the wake state of that wakeup comes late"
+sleep "$(date +%s.%N | awk '{ p = $1 % 12; print (p < 0.8 ? 0.8 : p < 4.8 ? 4.8 : 12.8) - p }')"
+call Sleep true
+sleep 0.5
+mark
+call Wake wifi
+call Resleep "uint32 20"
+expect 2 "the state of the first wakeup came" 'fake: pd: state Dark'
+sleep 0.4
+absent "it is not taken for the resume of the sleep that began" 'lulld: .*resumed:'
+mark
+call Wake wifi
+call Sleep false
+expect 1 "the second wakeup is seen" 'lulld: .*resumed: network wlan0 display off'
+call Packet "'wlan0'" "'$LULL_USER_CGROUP/app.slice/app-org.example.Messenger@autostart.service'"
+expect 2 "its packet gives the application a run" 'Messenger: .*run [0-9]+ packet budget 3000'
+expect 3 "the wakeup ends when it is done" 'pd: wakeupHandled'
 
 echo "--- a wakeup that never came: the runs are caught up in the next wakeup"
 call Sleep true
@@ -425,6 +463,17 @@ expect 5 "lulld takes it" 'lulld: .*tick 60 s, large window every 900 s'
 absent "and understands all of it" 'not understood|ignored'
 app Free -N -p 85
 expect 5 "an application without an entry gets a run a minute, packets and exact times" 'Free: .*grant interval 60 s packets 1 exact 1'
+
+echo "--- the first application starts lulld"
+kill "$LULLD"
+sleep 0.5
+mark
+start_lulld_by_bus
+app First -N 60
+expect 5 "it is registered" 'First: .*grant interval 60 s'
+sleep 0.5
+n=$("$BUILD/lullctl" grants | grep -c '^org.example.First')
+[ "$n" = 1 ] && echo "ok      once" || { echo "FAILED  once ($n registrations)"; FAILED=1; }
 
 echo "$(stamp) test: end" >> "$LOG"
 [ "$FAILED" = 0 ] && echo "windows-test: all checks passed" || echo "windows-test: FAILED"

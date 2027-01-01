@@ -261,6 +261,7 @@ private:
     void afterWifiDown(bool down);
     void onPowerState();
     void awake();
+    bool resumeReported() const;
     void resumed();
     void startWakeWhenKnown();
     bool freezing() const;
@@ -347,7 +348,9 @@ private:
     bool m_asleep = false;
     // resumed, the wakeup starts once the power manager says what it is
     bool m_wakePending = false;
-    // sequence number of the wake state before the suspend
+    // CLOCK_BOOTTIME (microseconds) at the last PrepareForSleep(true), and the sequence number of the wake state then
+    // for a power manager that does not tell the time of a resume
+    quint64 m_sleepBoottimeUs = 0;
     quint64 m_sleepSequence = 0;
     // longest wait for the wake state after the resume
     QTimer m_stateTimer;
