@@ -1,3 +1,10 @@
+lull (0.2.6) unstable; urgency=medium
+
+  * After a restart of the power manager the planned wakeups are asked for again; until something else woke the
+    phone, applications missed their windows in the sleep.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Fri, 01 Jan 2027 17:30:00 +0100
+
 lull (0.2.4) unstable; urgency=medium
 
   * An application that registers gets what it asks for, down to a run a minute, without an entry in the allow

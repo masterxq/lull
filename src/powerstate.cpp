@@ -10,6 +10,8 @@
 #include <QDBusVariant>
 #include <QLoggingCategory>
 
+#include <utility>
+
 using namespace Qt::StringLiterals;
 
 Q_DECLARE_LOGGING_CATEGORY(lcWindow)
@@ -60,7 +62,10 @@ PowerState::PowerState(const QDBusConnection &session, QObject *parent)
     , m_session(session)
     , m_watcher(new QDBusServiceWatcher(Service, session, QDBusServiceWatcher::WatchForOwnerChange, this))
 {
-    connect(m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &, const QString &owner) {
+    connect(m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &before, const QString &owner) {
+        if (!before.isEmpty()) {
+            Q_EMIT restarted();
+        }
         if (owner.isEmpty()) {
             if (m_available) {
                 qCInfo(lcWindow) << "wake state of the power manager gone";
@@ -69,6 +74,7 @@ PowerState::PowerState(const QDBusConnection &session, QObject *parent)
             }
             return;
         }
+        m_returning = true;
         fetch();
     });
 }
@@ -91,6 +97,9 @@ void PowerState::fetch()
         const QDBusPendingReply<QVariantMap> reply = *watcher;
         if (request != m_fetch) {
             return;
+        }
+        if (std::exchange(m_returning, false)) {
+            Q_EMIT returned();
         }
         if (reply.isError() || !reply.value().contains(u"State"_s)) {
             if (m_available) {

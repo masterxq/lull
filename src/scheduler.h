@@ -245,6 +245,8 @@ private:
     void catchUp();
     uint keptConnections() const;
     void ownWakeup(int cookie);
+    void forgetWakeups();
+    void planWakeups();
     void exactFired(Registration *registration, uint id);
     bool spacesExact(const QString &appId) const;
     uint exactGapS() const;

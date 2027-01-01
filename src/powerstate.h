@@ -41,6 +41,10 @@ public:
 Q_SIGNALS:
     // also when it becomes available or goes away
     void changed();
+    // the power manager ended or was replaced: it has forgotten the wakeups it was asked for
+    void restarted();
+    // another one is there and can be asked
+    void returned();
 
 private Q_SLOTS:
     void onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
@@ -57,4 +61,5 @@ private:
     quint64 m_sequence = 0;
     Wakeup m_lastWakeup;
     quint64 m_fetch = 0;
+    bool m_returning = false;
 };

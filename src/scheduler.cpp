@@ -309,6 +309,8 @@ Scheduler::Scheduler(const Config &config, QObject *parent)
     m_deadlineTimer.setSingleShot(true);
     connect(&m_deadlineTimer, &QTimer::timeout, this, &Scheduler::checkDeadlines);
     connect(&m_power, &PowerState::changed, this, &Scheduler::onPowerState);
+    connect(&m_power, &PowerState::restarted, this, &Scheduler::forgetWakeups);
+    connect(&m_power, &PowerState::returned, this, &Scheduler::planWakeups);
     m_stateTimer.setSingleShot(true);
     m_stateTimer.setInterval(StateWaitMs);
     connect(&m_stateTimer, &QTimer::timeout, this, [this] {
@@ -778,6 +780,42 @@ void Scheduler::schedule()
         m_cookie = reply.value();
         qCDebug(lcWindow) << "next window" << when(m_config.grid.timeOf(m_nextTick));
     });
+}
+
+// The power manager keeps the wakeups in its memory only. The next one counts its cookies from 1 again: clearing one of
+// the old ones could take the wakeup of another program.
+void Scheduler::forgetWakeups()
+{
+    m_cookie = 0;
+    m_requestedAt = 0;
+    ++m_request;
+    m_requestPending = false;
+    m_firedCookies.clear();
+    for (Registration *registration : std::as_const(m_registrations)) {
+        for (Registration::Exact &exact : registration->exact) {
+            exact.cookie = 0;
+            exact.wake = 0;
+            exact.request = ++m_exactRequest;
+        }
+    }
+}
+
+// Everything that is planned, asked of a power manager that does not know it yet
+void Scheduler::planWakeups()
+{
+    qCInfo(lcWindow) << "the power manager is back, asking for the wakeups again";
+    if (!m_windowOpen) {
+        replan();
+    }
+    QSet<QString> apps;
+    for (const Registration *registration : std::as_const(m_registrations)) {
+        if (!registration->exact.isEmpty()) {
+            apps.insert(registration->appId());
+        }
+    }
+    for (const QString &appId : std::as_const(apps)) {
+        planExact(appId);
+    }
 }
 
 void Scheduler::ownWakeup(int cookie)

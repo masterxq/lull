@@ -20,6 +20,8 @@
 #   OnThaw(s unit, u pid, u ms)   when the unit is thawed, pid takes a block inhibitor for ms
 #   Net(s what)                   full | none: what the connectivity check answers (none: no answer, connectivity
 #                                 limited); reconnect: the mobile connection is a new one
+#   Restart(u ms)                 PowerDevil ends and is back after ms: it has forgotten all wakeups, its cookies start at 1
+#                                 again, and the first one is the wakeup of another program
 #   Drop(b)                       scheduled wakeups of PowerDevil do not call back (a wakeup that never came)
 import os, time
 import dbus, dbus.service, dbus.lowlevel
@@ -143,6 +145,10 @@ class Logind(dbus.service.Object):
     def Drop(self, drop):
         pd.drop = bool(drop)
 
+    @dbus.service.method("io.github.masterxq.LullTest", in_signature="u")
+    def Restart(self, ms):
+        pd.restart(int(ms))
+
 
 class NetworkManager(dbus.service.Object):
     def __init__(self, bus):
@@ -231,6 +237,20 @@ class PowerDevil(dbus.service.Object):
         self.types, self.sources, self.names, self.next_wakeup = 0, [], [], None
         self.drop = False
 
+    def restart(self, ms):
+        for t in self.timers.values():
+            GLib.source_remove(t)
+        self.timers = {}
+        session.release_name("org.kde.Solid.PowerManagement")
+        log("pd: gone")
+
+        def back():
+            self.cookie, self.timers = 1, {1: GLib.timeout_add(3600000, lambda: False)}
+            session.request_name("org.kde.Solid.PowerManagement")
+            log("pd: back")
+            return False
+        GLib.timeout_add(ms, back)
+
     def resume(self):
         if self.next_wakeup == "rtc":
             self.types, self.sources, self.names = 1, [ROOT + "/sys/devices/platform/rtc"], ["rtc"]
@@ -283,6 +303,7 @@ class PowerDevil(dbus.service.Object):
                                                               ignore_reply=True)
             return False
         self.timers[c] = GLib.timeout_add(int(delay * 1000), fire)
+        log(f"pd: schedule {c}")
         return c
 
     @dbus.service.method("org.kde.Solid.PowerManagement", in_signature="i")

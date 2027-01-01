@@ -361,6 +361,20 @@ expect 5 "the number of open times is limited" 'lulld: .*org.example.Many has 64
 kill "$PID_Many" "$PID_Clock2"
 sed -i '/Greedy/d; /Hang/d; /Cut/d; /Many/d; /Clock2/d' "$R/units"
 
+echo "--- the power manager restarts and has forgotten the wakeups"
+until_tick 0.5 large
+app Clock4 -w 50 -a 7 0
+sleep 0.5
+mark
+call Restart 300
+expect 2 "the power manager is back" 'fake: pd: back'
+expect 1 "it is asked for the exact time again" 'lulld: .*exact time [0-9]+ for org.example.Clock4 at'
+n=$(count 'fake: pd: schedule [0-9]+')
+[ "$n" -ge 2 ] && echo "ok      and for the next window, long before it" || { echo "FAILED  and for the next window ($n of 2)"; FAILED=1; }
+expect 5 "the window comes with this wakeup" 'lulld: .*window [0-9]+ \( own wakeup tick'
+expect 6 "the exact time as well" 'Clock4: .*run [0-9]+ exact budget'
+absent "the wakeup of another program with an old number stays" 'fake: pd: clear 1$'
+
 echo "--- an application that exits in its run"
 mark
 app Crash -c 1 4
